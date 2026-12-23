@@ -1,1 +1,39 @@
-# c-os
+# C-OS
+
+C-OS 是以 freestanding C17 开发的模块化宏内核。当前实现启动单 hart 的 QEMU RISC-V 64 `virt`，并通过 OpenSBI 进入 S 态 C 内核。
+
+## 构建与运行
+
+主机需要 Clang/LLVM、LLD、GNU Make 4.3 或以上、Python 3.9 或以上和带 RV64 OpenSBI 固件的 `qemu-system-riscv64`。
+
+```sh
+make
+make run
+make test
+make debug
+```
+
+- `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库目录即可使用该数据库。
+- `make run` 启动普通镜像，打印串口日志后在 `wfi` 循环等待。用 Ctrl-C 结束 QEMU。
+- `make test` 运行主机内存函数测试和 QEMU 启动测试。测试镜像打印通过标记后经 SBI 关机，串口及 QEMU 输出保存在 `build/boot.log`。
+- `make debug` 暂停 CPU 并监听本机 TCP 1234。另开终端运行 `gdb build/kernel.elf`，执行 `target remote 127.0.0.1:1234`、`hbreak *_start` 和 `continue`。 [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)
+
+可用 `OPENSBI=/path/to/fw_dynamic.bin` 选择固件，通过 `QEMU_MEMORY=256M` 修改 RAM，或通过 `BOOT_TIMEOUT=15` 修改测试超时秒数。在无法使用 TCP 的环境中，先运行 `make`，再从 GDB 用 `target remote | make -s debug GDB_ENDPOINT=stdio QEMU_SERIAL=file:build/debug.log` 启动调试。串口写入文件，GDB 协议使用进程管道。
+
+## 启动路径与文件
+
+OpenSBI 从 M 态交接至 `0x80200000` 的 S 态入口 `_start`，寄存器 `a0` 和 `a1` 分别携带 hart ID 与 DTB 物理地址。QEMU `virt` 的 DRAM 起点为 `0x80000000`，当前链接布局避开底部 2 MiB 的固件区。启动路径使用裸地址。 [QEMU virt 启动文档](https://www.qemu.org/docs/master/system/riscv/virt.html)
+
+| 文件 | 作用 |
+| --- | --- |
+| [arch/riscv64/start.S](arch/riscv64/start.S) | 屏蔽 S 态中断，将 `sp` 指向启动栈顶，安装致命陷阱入口，清零 `[__bss_start, __bss_end)`，保留固件入参后进入平台 C 入口。 |
+| [platform/qemu-virt/kernel.ld](platform/qemu-virt/kernel.ld) | 指定 ELF 入口和加载地址，安排可执行文本、只读数据和可写内存。16 KiB 启动栈位于独立的 `NOLOAD` 区间，从 16 字节对齐的栈顶向低地址增长。栈归唯一启动 hart 使用。 |
+| [platform/qemu-virt/boot.c](platform/qemu-virt/boot.c) | 接收固件入参并调用通用 C 入口，记录 hart、DTB 地址和 SBI 版本。普通镜像完成后等待，测试镜像通过 SBI 关机。致命陷阱输出原因与故障 PC。 |
+| [platform/qemu-virt/early_uart.c](platform/qemu-virt/early_uart.c) | 用带超时上限的轮询访问 OpenSBI 已初始化的 16550 UART。临时早期控制台使用当前板卡固定 MMIO 地址 `0x10000000`。 |
+| [arch/riscv64/sbi.c](arch/riscv64/sbi.c) | 封装 S 态 `ecall`，提供 BASE 版本查询和 SRST 关机。 [SBI 调用约定](https://github.com/riscv-non-isa/riscv-sbi-doc/blob/master/src/binary-encoding.adoc) · [SBI SRST](https://github.com/riscv-non-isa/riscv-sbi-doc/blob/master/src/ext-sys-reset.adoc) |
+| [kernel/main.c](kernel/main.c) | 通用 C17 内核入口，读取 BSS 探针并输出启动日志。 |
+| [lib/memory.c](lib/memory.c) | 提供 `memcpy`、`memmove`、`memset` 和 `memcmp`，供 freestanding 内核链接。 |
+| [Makefile](Makefile)、[tools/compile_commands.py](tools/compile_commands.py) | 使用 Clang 交叉编译、LLD 静态链接，合并 Clang 的 `-MJ` 片段生成 clangd 数据库。 |
+| [tests/boot.py](tests/boot.py)、[tests/memory.c](tests/memory.c) | 验证启动标记顺序、QEMU 退出与超时，测试内存例程的重叠、零长度和无符号字节比较。 |
+
+设计和后续任务见 [总体架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md) 和 [当前状态](docs/STATUS.md)。

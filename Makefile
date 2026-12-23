@@ -1,0 +1,82 @@
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+CLANG ?= clang
+LLD ?= ld.lld
+PYTHON ?= python3
+QEMU ?= qemu-system-riscv64
+OPENSBI ?= default
+QEMU_MEMORY ?= 128M
+QEMU_SERIAL ?= stdio
+GDB_PORT ?= 1234
+GDB_ENDPOINT ?= tcp:127.0.0.1:$(GDB_PORT)
+BOOT_TIMEOUT ?= 10
+
+BUILD := build
+KERNEL := $(BUILD)/kernel.elf
+TEST_KERNEL := $(BUILD)/kernel-test.elf
+LINKER_SCRIPT := platform/qemu-virt/kernel.ld
+
+TARGET_FLAGS := --target=riscv64-unknown-elf -march=rv64imac_zicsr -mabi=lp64 \
+                -mcmodel=medany -mno-relax -msmall-data-limit=0
+INCLUDES := -Iinclude -Iarch/riscv64/include
+KERNEL_CFLAGS := -std=c17 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
+                 -O2 -g -Wall -Wextra -Werror
+
+SOURCES_C := arch/riscv64/sbi.c kernel/main.c lib/memory.c \
+             platform/qemu-virt/boot.c platform/qemu-virt/early_uart.c
+SOURCES_ASM := arch/riscv64/start.S
+OBJECTS := $(SOURCES_ASM:%.S=$(BUILD)/%.o) $(SOURCES_C:%.c=$(BUILD)/%.o)
+TEST_BOOT := $(BUILD)/test/platform-boot.o
+TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT)
+COMPILE_FRAGMENTS := $(OBJECTS:.o=.json)
+
+QEMU_FLAGS := -machine virt -accel tcg -cpu rv64 -smp 1 -m $(QEMU_MEMORY) \
+              -bios "$(OPENSBI)" -display none -serial "$(QEMU_SERIAL)" -monitor none -no-reboot
+
+.PHONY: all run debug test
+all: $(KERNEL) compile_commands.json
+
+$(BUILD)/%.o $(BUILD)/%.json &: %.c Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(INCLUDES) $(KERNEL_CFLAGS) -MMD -MP -MF "$(BUILD)/$*.d" \
+	    -MJ "$(BUILD)/$*.json" -c "$<" -o "$(BUILD)/$*.o"
+
+$(BUILD)/%.o $(BUILD)/%.json &: %.S Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(INCLUDES) -g -MMD -MP -MF "$(BUILD)/$*.d" \
+	    -MJ "$(BUILD)/$*.json" -c "$<" -o "$(BUILD)/$*.o"
+
+$(TEST_BOOT): platform/qemu-virt/boot.c Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(INCLUDES) $(KERNEL_CFLAGS) -DCOS_BOOT_TEST \
+	    -MMD -MP -c "$<" -o "$@"
+
+$(KERNEL): $(OBJECTS) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS)
+
+$(TEST_KERNEL): $(TEST_OBJECTS) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(TEST_OBJECTS)
+
+compile_commands.json: $(COMPILE_FRAGMENTS) tools/compile_commands.py
+	$(PYTHON) tools/compile_commands.py "$@" $(COMPILE_FRAGMENTS)
+
+run: all
+	$(QEMU) $(QEMU_FLAGS) -kernel "$(KERNEL)"
+
+debug: all
+	$(QEMU) $(QEMU_FLAGS) -kernel "$(KERNEL)" -S -gdb "$(GDB_ENDPOINT)"
+
+$(BUILD)/test/memory: tests/memory.c lib/memory.c include/cos/memory.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -std=c17 -O2 -fno-builtin -Wall -Wextra -Werror -Iinclude \
+	    -Dmemcpy=cos_test_memcpy -Dmemmove=cos_test_memmove \
+	    -Dmemset=cos_test_memset -Dmemcmp=cos_test_memcmp \
+	    tests/memory.c lib/memory.c -o "$@"
+
+test: all $(TEST_KERNEL) $(BUILD)/test/memory
+	$(BUILD)/test/memory
+	$(PYTHON) tests/boot.py --timeout "$(BOOT_TIMEOUT)" --log "$(BUILD)/boot.log" \
+	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(TEST_KERNEL)"
+
+-include $(OBJECTS:.o=.d) $(TEST_BOOT:.o=.d)

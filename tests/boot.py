@@ -1,0 +1,47 @@
+"""Run the QEMU boot smoke test with a bounded process lifetime."""
+
+import argparse
+import math
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timeout", type=float, default=10.0, help="timeout in seconds")
+    parser.add_argument("--log", type=Path, required=True, help="QEMU output file")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="QEMU command after --")
+    options = parser.parse_args()
+    command = options.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command or not math.isfinite(options.timeout) or options.timeout <= 0:
+        parser.error("supply a QEMU command and a finite, positive timeout")
+
+    print(f"Starting QEMU: {shlex.join(command)}", flush=True)
+    try:
+        with options.log.open("wb") as output:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output,
+                                    stderr=subprocess.STDOUT, timeout=options.timeout)
+    except subprocess.TimeoutExpired:
+        print(f"Boot timed out after {options.timeout:g} s. Log: {options.log}", file=sys.stderr)
+        return 124
+    except OSError as error:
+        print(f"Cannot run boot test: {error}", file=sys.stderr)
+        return 1
+
+    log = options.log.read_text(encoding="utf-8", errors="replace")
+    boot_lines = [line for line in log.splitlines() if line.startswith("BOOT:")]
+    if result.returncode != 0 or boot_lines != ["BOOT:ENTRY", "BOOT:PASS"]:
+        print(f"Boot failed (QEMU status {result.returncode}, markers {boot_lines}). "
+              f"Log: {options.log}", file=sys.stderr)
+        return 1
+
+    print(f"Boot passed (QEMU status 0, BOOT:ENTRY followed by BOOT:PASS). Log: {options.log}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
