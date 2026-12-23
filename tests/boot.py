@@ -11,6 +11,7 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=10.0, help="timeout in seconds")
+    parser.add_argument("--trap-tests", action="store_true", help="require trap test markers")
     parser.add_argument("--log", type=Path, required=True, help="QEMU output file")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="QEMU command after --")
     options = parser.parse_args()
@@ -33,13 +34,18 @@ def main():
         return 1
 
     log = options.log.read_text(encoding="utf-8", errors="replace")
-    boot_lines = [line for line in log.splitlines() if line.startswith("BOOT:")]
-    if result.returncode != 0 or boot_lines != ["BOOT:ENTRY", "BOOT:PASS"]:
+    expected = ["BOOT:ENTRY", "BOOT:PASS"]
+    prefixes = ("BOOT:",)
+    if options.trap_tests:
+        expected[1:1] = ["TRAP:ILLEGAL", "TRAP:BREAKPOINT", "TRAP:TIMER"]
+        prefixes += ("TRAP:",)
+    boot_lines = [line for line in log.splitlines() if line.startswith(prefixes)]
+    if result.returncode != 0 or boot_lines != expected:
         print(f"Boot failed (QEMU status {result.returncode}, markers {boot_lines}). "
               f"Log: {options.log}", file=sys.stderr)
         return 1
 
-    print(f"Boot passed (QEMU status 0, BOOT:ENTRY followed by BOOT:PASS). Log: {options.log}")
+    print(f"Boot passed (QEMU status 0, all expected markers). Log: {options.log}")
     return 0
 
 

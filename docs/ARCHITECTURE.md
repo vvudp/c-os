@@ -48,9 +48,19 @@ C-OS 使用 freestanding C17 构建模块化宏内核。内核子系统共享特
 1. 固件交给架构入口，入口建立可用的栈、C 运行环境和早期异常路径。平台接管机器描述，输出借用期明确的引导信息。
 2. 平台入口负责确定允许读取的固件交接范围，并把 DTB 连同可用字节上限交给解析器。解析器在该上限内校验 DTB 和内存范围。内存初始化保留固件、内核、DTB 与启动栈占用的页，以及描述中的保留区域。规范化信息由内核持有。只要还有借用原始 DTB 的消费者，其存储就继续保留。 [Devicetree 二进制格式](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html)
 3. 物理页分配接管剩余可用页，通用 VM 负责页表的组织、映射和失败回滚，架构后端负责编码页表项和同步本地转换缓存。启动前后仍在使用的代码、栈和设备窗口都必须可达。
-4. 先安装陷阱处理，再注册控制器、处理函数和设备资源，最后解除对应 IRQ 屏蔽。定时器走 SBI TIME，外部 IRQ 使用 PLIC。测试配置进入可观测的完成路径，普通启动到达有界初始化后的空闲状态。 [RISC-V SBI 规范](https://docs.riscv.org/reference/sbi/index.html)
+4. 先安装陷阱处理，再注册控制器、处理函数和设备资源，最后解除对应 IRQ 屏蔽。当前定时器探测并使用 SBI TIME，外部 IRQ 由后续 PLIC 任务接入。测试配置进入可观测的完成路径，普通启动到达有界初始化后的空闲状态。 [RISC-V SBI TIME 规范](https://docs.riscv.org/reference/sbi/ext-time.html)
 
 通用层区分虚拟地址、物理地址、设备总线地址和 DMA 地址。物理范围和计数转换须检查可表示范围与对齐；页表深度、地址宽度和硬件页大小由架构后端约束。设备 MMIO 使用有明确宽度、端序和顺序语义的访问器。引入 DMA 驱动之前，先建立覆盖设备寻址限制、缓存一致性、映射方向与生命周期的 DMA 接口。
+
+## RV64 陷阱、中断和定时器
+
+硬件把陷阱提交给 S 态后，写入 `sepc`、`scause` 和 `stval`，在 `sstatus` 保存来源特权和原中断使能状态，清除 SIE，再跳到 Direct 模式的 `stvec`。硬件保留通用寄存器，也不会切换栈。启动最早期仍使用致命异常向量，C 启动后安装完整向量。 [RISC-V Supervisor ISA](https://docs.riscv.org/reference/isa/priv/supervisor.html)
+
+`trap_entry.S` 用 `sscratch` 换入独立的 16 KiB 陷阱栈，保留被打断的 `sp`，分配 288 字节 Trap Frame。帧包含 `x0–x31` 和四个陷阱 CSR，C 静态断言检查汇编偏移与布局。栈顶和帧大小均是 16 字节倍数，因此调用 C 时满足 RV64 psABI。当前内核使用整数 ISA 和 LP64，浮点与向量上下文留待引入对应指令集支持时处理。进入处理器后将 `sscratch` 清零，嵌套同步陷阱进入停止路径。 [RISC-V 调用约定](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
+
+架构分发器先检查 `scause` 的最高位。异步中断按硬件原因映射到通用 IRQ 号，当前映射 S 态定时器。同步陷阱再区分 `ecall` 和普通异常。原生 syscall 目前有独立的未实现诊断。内核发出的 SBI `ecall` 交由 M 态 OpenSBI 处理。普通 S 态异常由已注册的处理器决定是否恢复及恢复地址，未处理的异常或中断记录现场并停止。返回时恢复通用寄存器、`sepc` 和 `sstatus`，由 `sret` 用 SPIE 恢复 SIE 并根据 SPP 返回原特权级。IRQ 保持硬件给出的 `sepc`，同步异常按处理器明确选择的地址恢复。 `scause` 和 `stval` 只用于诊断与分发。
+
+IRQ 表和一次性定时事件采用单 hart 契约。表中的回调上下文由注册方持有，变更在本地 IRQ 屏蔽期间完成。设备应先屏蔽源再注销。定时器后端提供读计数器、设定绝对截止值和启停中断源三项操作，时间以原始硬件 tick 为单位。到期时先屏蔽源并移除事件，再在硬 IRQ 上下文调用回调。回调可以重新设定计时，禁止睡眠或打开本地 IRQ。取消同样先屏蔽源再释放事件。通用 IRQ 与定时器代码通过这些接口工作。
 
 ## 并发与设备生命周期
 

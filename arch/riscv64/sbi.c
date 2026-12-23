@@ -2,7 +2,10 @@
 
 #define SBI_EXT_BASE 0x10UL
 #define SBI_EXT_SRST 0x53525354UL
+#define SBI_EXT_TIME 0x54494d45UL
 #define SBI_BASE_GET_SPEC_VERSION 0UL
+#define SBI_BASE_PROBE_EXTENSION 3UL
+#define SBI_TIME_SET_TIMER 0UL
 #define SBI_SRST_SYSTEM_RESET 0UL
 #define SBI_SRST_SHUTDOWN 0UL
 #define SBI_SRST_NO_REASON 0UL
@@ -34,6 +37,17 @@ bool riscv_sbi_spec_version(uint32_t *version)
 
     *version = (uint32_t)result.value;
     return true;
+}
+
+bool riscv_sbi_timer_available(void)
+{
+    struct sbi_result result = sbi_ecall(SBI_EXT_BASE, SBI_BASE_PROBE_EXTENSION, SBI_EXT_TIME, 0);
+    return result.error == 0 && result.value != 0;
+}
+
+bool riscv_sbi_timer_set(uint64_t deadline)
+{
+    return sbi_ecall(SBI_EXT_TIME, SBI_TIME_SET_TIMER, deadline, 0).error == 0;
 }
 
 long riscv_sbi_shutdown(void)

@@ -1,0 +1,16 @@
+#ifndef COS_RISCV64_TRAP_OFFSETS_H
+#define COS_RISCV64_TRAP_OFFSETS_H
+
+#define RV_TF_X(n) ((n) * 8)
+#define RV_TF_SEPC 256
+#define RV_TF_SSTATUS 264
+#define RV_TF_SCAUSE 272
+#define RV_TF_STVAL 280
+#define RV_TF_SIZE 288
+
+#define RV_SSTATUS_SIE 0x002
+#define RV_SSTATUS_SPIE 0x020
+#define RV_SSTATUS_SPP 0x100
+#define RV_SIE_STIE 0x020
+
+#endif

@@ -41,6 +41,12 @@ SECTIONS
         __boot_stack_top = .;
     } :data
 
+    .trap_stack ALIGN(16) (NOLOAD) : {
+        . += 16K;
+        __trap_stack_top = .;
+    } :data
+
     ASSERT(_start == 0x80200000, "unexpected RV64 kernel entry")
     ASSERT((__boot_stack_top & 15) == 0, "boot stack must be 16-byte aligned")
+    ASSERT((__trap_stack_top & 15) == 0, "trap stack must be 16-byte aligned")
 }

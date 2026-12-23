@@ -23,12 +23,14 @@ INCLUDES := -Iinclude -Iarch/riscv64/include
 KERNEL_CFLAGS := -std=c17 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
                  -O2 -g -Wall -Wextra -Werror
 
-SOURCES_C := arch/riscv64/sbi.c kernel/main.c lib/memory.c \
+SOURCES_C := arch/riscv64/sbi.c arch/riscv64/timer.c arch/riscv64/trap.c \
+             kernel/early_console.c kernel/irq.c kernel/main.c kernel/timer.c lib/memory.c \
              platform/qemu-virt/boot.c platform/qemu-virt/early_uart.c
-SOURCES_ASM := arch/riscv64/start.S
+SOURCES_ASM := arch/riscv64/start.S arch/riscv64/trap_entry.S
 OBJECTS := $(SOURCES_ASM:%.S=$(BUILD)/%.o) $(SOURCES_C:%.c=$(BUILD)/%.o)
 TEST_BOOT := $(BUILD)/test/platform-boot.o
-TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT)
+TEST_TRAP := $(BUILD)/tests/trap.o $(BUILD)/tests/trap_probe.o
+TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT) $(TEST_TRAP)
 COMPILE_FRAGMENTS := $(OBJECTS:.o=.json)
 
 QEMU_FLAGS := -machine virt -accel tcg -cpu rv64 -smp 1 -m $(QEMU_MEMORY) \
@@ -74,9 +76,16 @@ $(BUILD)/test/memory: tests/memory.c lib/memory.c include/cos/memory.h Makefile
 	    -Dmemset=cos_test_memset -Dmemcmp=cos_test_memcmp \
 	    tests/memory.c lib/memory.c -o "$@"
 
-test: all $(TEST_KERNEL) $(BUILD)/test/memory
+$(BUILD)/test/irq-timer: tests/irq_timer.c kernel/irq.c kernel/timer.c \
+                        include/cos/irq.h include/cos/timer.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror -Iinclude \
+	    tests/irq_timer.c kernel/irq.c kernel/timer.c -o "$@"
+
+test: all $(TEST_KERNEL) $(BUILD)/test/memory $(BUILD)/test/irq-timer
 	$(BUILD)/test/memory
-	$(PYTHON) tests/boot.py --timeout "$(BOOT_TIMEOUT)" --log "$(BUILD)/boot.log" \
+	$(BUILD)/test/irq-timer
+	$(PYTHON) tests/boot.py --trap-tests --timeout "$(BOOT_TIMEOUT)" --log "$(BUILD)/boot.log" \
 	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(TEST_KERNEL)"
 
--include $(OBJECTS:.o=.d) $(TEST_BOOT:.o=.d)
+-include $(OBJECTS:.o=.d) $(TEST_BOOT:.o=.d) $(TEST_TRAP:.o=.d)
