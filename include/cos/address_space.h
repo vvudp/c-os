@@ -9,6 +9,7 @@ enum vm_permission {
     VM_READ = 1U << 0,
     VM_WRITE = 1U << 1,
     VM_EXEC = 1U << 2,
+    VM_USER = 1U << 3,
 };
 
 struct address_space_table_ops {
@@ -56,6 +57,9 @@ bool address_space_map(struct address_space *space, virt_addr_t va, phys_addr_t 
                        unsigned int permissions);
 bool address_space_unmap(struct address_space *space, virt_addr_t va, phys_addr_t *old_pa);
 bool address_space_protect(struct address_space *space, virt_addr_t va, unsigned int permissions);
+/* Replace an existing leaf without allocating tables, then retire old translations. */
+bool address_space_replace(struct address_space *space, virt_addr_t va, phys_addr_t pa,
+                           unsigned int permissions);
 bool address_space_lookup(const struct address_space *space, virt_addr_t va,
                           struct vm_mapping *mapping);
 

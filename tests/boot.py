@@ -12,6 +12,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=10.0, help="timeout in seconds")
     parser.add_argument("--cpus", type=int, default=1, choices=range(1, 9), help="QEMU hart count")
+    parser.add_argument("--user-tests", action="store_true", help="require the user process markers")
+    parser.add_argument("--vfs-tests", action="store_true", help="require the VFS marker")
     parser.add_argument("--trap-tests", action="store_true", help="require trap test markers")
     parser.add_argument("--memory-tests", action="store_true", help="require the page test marker")
     parser.add_argument("--vm-tests", action="store_true", help="require the Sv39 test marker")
@@ -41,6 +43,14 @@ def main():
     log = options.log.read_text(encoding="utf-8", errors="replace")
     expected = ["BOOT:ENTRY", "BOOT:PASS"]
     prefixes = ("BOOT:",)
+    if options.vfs_tests:
+        expected.insert(1, "VFS:PASS")
+        prefixes += ("VFS:",)
+    if options.user_tests:
+        expected[1:1] = ["USER:NORMAL", "USER:EFAULT", "USER:ISOLATION", "USER:RECOVERY",
+                         "USER:FORK-EXEC-COW", "USER:MMAP", "USER:SIGNAL", "USER:THREAD",
+                         "USER:PREEMPT"]
+        prefixes += ("USER:",)
     if options.cpus > 1:
         expected.insert(1, "SMP:PASS")
         prefixes += ("SMP:",)

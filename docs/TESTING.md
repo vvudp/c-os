@@ -27,8 +27,11 @@
 - 等待队列测试覆盖条件先发布、条件未成立时唤醒并重新等待、FIFO 唤醒和空队列。定时器用例在首次条件检查时安排已到期事件，验证线程完成入队、CPU 切到空闲线程后由 IRQ 唤醒，并核对 IRQ 状态和退出资源回收。
 - 同步测试验证 mutex 所有权、递归拒绝与 FIFO 交接，以及 completion 预先通知、计数上限、IRQ 通知和等待返回的 IRQ 状态。
 - Workqueue 测试验证阻塞回调、FIFO、重复及跨队列提交拒绝、排队项与运行项的取消结果、IRQ 提交、等待清空、排空停止、重启和 worker 资源回收。
-- 测试镜像按序输出 `BOOT:ENTRY`、`MEM:PAGES`、`VM:SV39`、`MM:SERVICES`、`TRAP:ILLEGAL`、`TRAP:BREAKPOINT`、`TRAP:TIMER`、`SCHED:ROUNDROBIN`、`SCHED:PREEMPT`、`SCHED:WAIT`、`SCHED:SYNC`、`SCHED:WORKQUEUE` 和 `BOOT:PASS`，再通过 SBI 关机并以状态 0 退出。
-- `make test-smp` 启动四 hart，`make test QEMU_CPUS=N` 可指定 1–8 个 hart。多 hart 配置在现有测试后启动次级 hart，通过跨核 mutex 交接、completion 和主动迁移，并在各远端 hart 上验证缓存映射的权限收紧、解除映射和重映射。主机 Sv39 测试另外验证仅远端活动的地址空间无法销毁，远端同步必须先于子页表回收。多 hart 配置要求在 `BOOT:PASS` 前输出 `SMP:PASS`。
+- 测试镜像依次运行启动、内存、陷阱、调度、可选 SMP 和用户态用例，再输出 `BOOT:PASS`，通过 SBI 关机并以状态 0 退出。完整标记顺序由启动脚本校验。
+- `make test-smp` 启动四 hart，`make test QEMU_CPUS=N` 可指定 1–8 个 hart。多 hart 配置通过跨核 mutex 交接、completion 和主动迁移，并在各远端 hart 上验证缓存映射的权限收紧、解除映射和重映射。主机 Sv39 测试另外验证仅远端活动的地址空间无法销毁、替换现有页会触发远端失效，以及远端同步先于子页表回收。多 hart 配置要求输出 `SMP:PASS`。
+- 用户态用例使用独立链接的 RV64 ELF，覆盖 ELF 拒绝与部分装载回滚、初始栈和数据段、跨页 `write`、syscall 寄存器保留、坏指针、U 态直接读取 S 态内核映射、非法指令、异常后重新启动用户进程以及用户态抢占。进程用例分别要求 `USER:FORK-EXEC-COW`、`USER:MMAP`、`USER:SIGNAL` 和 `USER:THREAD`。它们验证 fork 后两类写入的隔离、exec 的成功与失败路径、子进程回收、私有文件映射、信号返回、等待中断、线程共享内存、errno 分离和退出回收。用例结束核对内核地址空间和页池、堆计数。
+- VFS 目标用例要求 `VFS:PASS`，覆盖跨挂载的 `..`、忙挂载拒绝卸载、目录枚举、unlink 后保留打开文件、描述符耗尽和失败回滚、pipe 满与空、EOF、EPIPE、并发追加和引用回收。多 hart 配置把两个追加线程放在不同 hart。用户 ELF 另验证 syscall 路径、坏输出指针、poll 超时与进程退出清理。
+- `tests/shell.py` 通过串口向普通镜像发出目录和文件命令，验证 init 后的提示符、写入与读回、目录枚举、非空目录失败及删除后打开失败，输出保存至 `build/shell.log`。
 - [启动脚本](../tests/boot.py) 保存 QEMU 串口和错误输出，默认超时 10 秒。标记缺失、顺序错误、额外标记或 QEMU 非零退出均判为失败。超时终止并回收 QEMU，脚本返回 124。
 
 ## 完整 v0.1 启动回归协议

@@ -1,4 +1,5 @@
 #include "trap_offsets.h"
+#include "context_offsets.h"
 
     .section .text, "ax", @progbits
     .balign 4
@@ -43,7 +44,9 @@ riscv_trap_entry:
     sd t4, RV_TF_X(29)(sp)
     sd t5, RV_TF_X(30)(sp)
     sd t6, RV_TF_X(31)(sp)
+    /* Both anchors are supervisor data, regardless of the interrupted GPRs. */
     ld tp, RV_TF_SIZE(sp)
+    ld gp, RV_TF_SIZE+8(sp)
 
     csrr t0, sepc
     sd t0, RV_TF_SEPC(sp)
@@ -58,6 +61,8 @@ riscv_trap_entry:
     call riscv_trap_dispatch
 
     beqz a0, .Lrestore
+    andi t0, a0, RV_TRAP_KERNEL_RETURN
+    bnez t0, .Lreturn_from_user
     /* Keep the suspended frame on the thread stack and release the trap stack. */
     addi t0, sp, RV_TF_SIZE
     csrw sscratch, t0
@@ -107,9 +112,54 @@ riscv_trap_entry:
     ld t0, RV_TF_X(5)(sp)
     ld sp, RV_TF_X(2)(sp)
     sret
+
+.Lreturn_from_user:
+    addi t0, sp, RV_TF_SIZE
+    csrw sscratch, t0
+    andi sp, a0, ~RV_TRAP_KERNEL_RETURN
+    ld ra, RV_CONTEXT_RA(sp)
+    ld s0, RV_CONTEXT_S(0)(sp)
+    ld s1, RV_CONTEXT_S(1)(sp)
+    ld s2, RV_CONTEXT_S(2)(sp)
+    ld s3, RV_CONTEXT_S(3)(sp)
+    ld s4, RV_CONTEXT_S(4)(sp)
+    ld s5, RV_CONTEXT_S(5)(sp)
+    ld s6, RV_CONTEXT_S(6)(sp)
+    ld s7, RV_CONTEXT_S(7)(sp)
+    ld s8, RV_CONTEXT_S(8)(sp)
+    ld s9, RV_CONTEXT_S(9)(sp)
+    ld s10, RV_CONTEXT_S(10)(sp)
+    ld s11, RV_CONTEXT_S(11)(sp)
+    addi sp, sp, RV_CONTEXT_SIZE
+    ret
+
 .Lnested_trap:
     /* A synchronous fault in a handler is fatal and must not reuse its stack. */
     csrw sscratch, zero
     wfi
     j .Lnested_trap
     .size riscv_trap_entry, . - riscv_trap_entry
+
+    .balign 4
+    .globl riscv_user_enter
+    .type riscv_user_enter, @function
+riscv_user_enter:
+    /* Save a supervisor continuation independently of the user stack pointer. */
+    addi sp, sp, -RV_CONTEXT_SIZE
+    sd ra, RV_CONTEXT_RA(sp)
+    sd s0, RV_CONTEXT_S(0)(sp)
+    sd s1, RV_CONTEXT_S(1)(sp)
+    sd s2, RV_CONTEXT_S(2)(sp)
+    sd s3, RV_CONTEXT_S(3)(sp)
+    sd s4, RV_CONTEXT_S(4)(sp)
+    sd s5, RV_CONTEXT_S(5)(sp)
+    sd s6, RV_CONTEXT_S(6)(sp)
+    sd s7, RV_CONTEXT_S(7)(sp)
+    sd s8, RV_CONTEXT_S(8)(sp)
+    sd s9, RV_CONTEXT_S(9)(sp)
+    sd s10, RV_CONTEXT_S(10)(sp)
+    sd s11, RV_CONTEXT_S(11)(sp)
+    sd sp, 0(a1)
+    mv sp, a0
+    j .Lrestore
+    .size riscv_user_enter, . - riscv_user_enter

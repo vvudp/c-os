@@ -24,6 +24,8 @@ struct arch_mmu_ops {
     bool (*unmap)(struct address_space *space, virt_addr_t va, phys_addr_t *old_pa,
                   void (*sync)(const struct address_space *space));
     bool (*protect)(struct address_space *space, virt_addr_t va, unsigned int permissions);
+    bool (*replace)(struct address_space *space, virt_addr_t va, phys_addr_t pa,
+                    unsigned int permissions);
     bool (*lookup)(const struct address_space *space, virt_addr_t va, struct vm_mapping *mapping);
 };
 

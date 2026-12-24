@@ -18,6 +18,7 @@
 #define PTE_READ (UINT64_C(1) << 1)
 #define PTE_WRITE (UINT64_C(1) << 2)
 #define PTE_EXEC (UINT64_C(1) << 3)
+#define PTE_USER (UINT64_C(1) << 4)
 #define PTE_PERMISSIONS (PTE_READ | PTE_WRITE | PTE_EXEC)
 #define PTE_FLAGS_MASK ((UINT64_C(1) << SV39_PPN_SHIFT) - 1)
 
@@ -57,6 +58,7 @@ static uint64_t table_pte(phys_addr_t address)
 static uint64_t leaf_pte(phys_addr_t address, unsigned int permissions)
 {
     return table_pte(address) | PTE_ACCESSED |
+           ((permissions & VM_USER) ? PTE_USER : 0) |
            ((permissions & VM_READ) ? PTE_READ : 0) |
            ((permissions & VM_WRITE) ? PTE_WRITE | PTE_DIRTY : 0) |
            ((permissions & VM_EXEC) ? PTE_EXEC : 0);
@@ -65,6 +67,7 @@ static uint64_t leaf_pte(phys_addr_t address, unsigned int permissions)
 static unsigned int leaf_permissions(uint64_t pte)
 {
     return ((pte & PTE_READ) ? VM_READ : 0) |
+           ((pte & PTE_USER) ? VM_USER : 0) |
            ((pte & PTE_WRITE) ? VM_WRITE : 0) |
            ((pte & PTE_EXEC) ? VM_EXEC : 0);
 }
@@ -248,6 +251,17 @@ static bool sv39_protect_page(struct address_space *space, virt_addr_t va, unsig
     return true;
 }
 
+static bool sv39_replace_page(struct address_space *space, virt_addr_t va, phys_addr_t pa,
+                              unsigned int permissions)
+{
+    struct walk_path path;
+    if (!canonical(va) || !physical_page(pa) || !leaf_path(space, va, &path)) {
+        return false;
+    }
+    *path.slots[0] = leaf_pte(pa, permissions);
+    return true;
+}
+
 static bool sv39_lookup(const struct address_space *space, virt_addr_t va, struct vm_mapping *mapping)
 {
     struct walk_path path;
@@ -271,5 +285,6 @@ const struct arch_mmu_ops arch_mmu = {
     .map = sv39_map_page,
     .unmap = sv39_unmap_page,
     .protect = sv39_protect_page,
+    .replace = sv39_replace_page,
     .lookup = sv39_lookup,
 };

@@ -12,6 +12,9 @@
 | 内核内存服务 | Slab 和 Buddy 后端提供 `kmalloc/kfree`。支持内核 `ioremap/iounmap`、栈及 MMIO 保护页和内存使用快照。 |
 | v0.3 调度 | 单 hart 内核任务与线程、RV64 上下文切换、主动让出与 10 ms 定时器抢占、FIFO 等待队列、线程及 IRQ 唤醒、切换后回收退出线程。 |
 | v0.3 同步和 Workqueue | FIFO 交接 mutex、计数型 completion、单 worker FIFO Workqueue，支持 IRQ 提交、取消排队项、等待清空和排空停止。 |
+| v0.4 用户态第一阶段 | RV64 原生静态 ELF、独立 Sv39 页表与带保护页的用户栈、U 态异常隔离，以及 `write`、`exit`、`getpid`、`yield`。普通镜像运行内置 `init.elf`。 |
+| v0.5 VFS 与基础用户空间 | tmpfs、挂载、目录、路径和描述符 I/O，devfs 控制台、匿名 pipe、poll、最小 libc、init 和用户态 shell。 |
+| RV64 进程扩展 | `fork/execve/waitpid`、COW、匿名及文件私有映射、基础信号、用户线程、进程工作目录和 shell 外部程序。 |
 | v0.6 RV64 SMP | QEMU virt 启动 1–8 hart。每 hart 有独立运行队列、空闲线程、陷阱栈和定时器。支持跨核唤醒、主动迁移、跨核同步，以及页表回收前的同步 TLB shootdown。 |
 | V01-06 陷阱、IRQ 和时间核心 | RV64 完整整数 Trap Frame、可恢复同步异常、`ecall` 分类、通用 IRQ 表和 SBI TIME 单次事件。 |
 | 启动测试 | 已有主机单元测试和 QEMU 启动、陷阱及定时中断测试。完整 v0.1 集成回归与 CI 仍属于 V01-08。 |
@@ -29,6 +32,9 @@
 - 128 MiB 和 256 MiB 的 `make test` 均通过 `SCHED:WAIT`，验证 FIFO 等待、条件先发布、唤醒后重查条件、定时器 IRQ 唤醒，以及线程退出后恢复内存计数。
 - 128 MiB 和 256 MiB 的 `make test` 均通过 `SCHED:SYNC` 和 `SCHED:WORKQUEUE`，验证 mutex 交接、completion 通知、IRQ 提交、并发等待清空、排空停止和 worker 资源回收。
 - QEMU 在 128 MiB 和 256 MiB 下验证 1、2、4、8 hart，覆盖 32 次重复启动。多 hart 用例验证两个方向的迁移、远端批量唤醒、跨核锁和页回收，以及权限收紧、解除映射和重映射后的远端 TLB 状态。普通四 hart 镜像到达 `BOOT:PASS` 后保持运行。
+- 用户态回归在 1、4、8 hart 配置通过正常 ELF、坏指针、U 态内核访存隔离、非法指令恢复和抢占检查。普通单核和四核镜像实际运行内置 init，替换成故意执行非法指令的 init 时也继续到达 `BOOT:PASS`。
+- `make test`、`make test-smp` 和八 hart 的 256 MiB 配置通过 VFS、管道、poll 和普通镜像 shell 的串口回归。1、4、8 hart 下另外完成 12 次启动回归和 12 次 shell 会话。
+- 1、4、8 hart 回归覆盖 fork 的用户写和 copyout COW、失败 exec 回退、成功 exec 的 PID 与 FD 继承、孤儿回收、匿名与文件 mmap、SIGTERM 中断等待、线程回收和线程组退出。普通镜像串口回归覆盖 `cd/pwd`、相对路径和 `/bin/echo`。两种内存配置下另外完成 12 次启动回归和 12 次 shell 会话。
 - `make run` 确认普通镜像打印通过标记，继续等待直至主机终止 QEMU。
 - 让 QEMU 以 `-S` 保持暂停，启动脚本在 1 秒后返回 124。
 - LLVM 工具确认产物为小端 RISC-V ELF64，可加载段权限分离、入口为 `0x80200000`，无动态解释器和未定义符号。clangd 从生成的数据库检查 `kernel/main.c`，报告 0 个错误。

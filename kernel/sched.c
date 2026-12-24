@@ -9,6 +9,7 @@
 
 #define KERNEL_STACK_ORDER 2U
 #define KERNEL_STACK_SIZE ((size_t)PAGE_SIZE << KERNEL_STACK_ORDER)
+#define TICK_WAIT_WAKE_MAX 16U
 
 static struct task kernel_task;
 static struct thread idle_threads[COS_MAX_CPUS];
@@ -144,9 +145,23 @@ void sched_request_preempt(void)
     local_cpu()->preempt_requested = true;
 }
 
+static void scheduler_tick(void)
+{
+    struct cpu *cpu = local_cpu();
+    bool enabled = sched_lock();
+    ++cpu->ticks;
+    for (unsigned int i = 0; i < TICK_WAIT_WAKE_MAX; ++i) {
+        if (wait_queue_wake_first_locked(&cpu->tick_waiters) == NULL) {
+            break;
+        }
+    }
+    sched_unlock(enabled);
+    sched_request_preempt();
+}
+
 bool sched_start_preemption(uint64_t interval)
 {
-    return local_cpu()->current != NULL && timer_start_tick(interval, sched_request_preempt);
+    return local_cpu()->current != NULL && timer_start_tick(interval, scheduler_tick);
 }
 
 bool sched_take_preempt_request(void)
@@ -252,6 +267,22 @@ void thread_yield(void)
         dispatch();
     }
     sched_unlock(enabled);
+}
+
+static bool tick_changed(void *context)
+{
+    const uint64_t *previous = context;
+    return local_cpu()->ticks != *previous;
+}
+
+bool thread_wait_tick(void)
+{
+    bool enabled = sched_lock();
+    struct cpu *cpu = local_cpu();
+    uint64_t previous = cpu->ticks;
+    bool waited = wait_queue_wait_locked(&cpu->tick_waiters, tick_changed, &previous);
+    sched_unlock(enabled);
+    return waited;
 }
 
 bool thread_migrate(unsigned int cpu)

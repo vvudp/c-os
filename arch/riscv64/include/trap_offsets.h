@@ -7,6 +7,7 @@
 #define RV_TF_SCAUSE 272
 #define RV_TF_STVAL 280
 #define RV_TF_SIZE 288
+#define RV_TRAP_KERNEL_RETURN 1
 
 #define RV_SSTATUS_SIE 0x002
 #define RV_SSTATUS_SPIE 0x020

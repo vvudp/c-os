@@ -26,6 +26,7 @@ _Static_assert(offsetof(struct riscv_trap_frame, stval) == RV_TF_STVAL, "stval o
 _Static_assert(sizeof(struct riscv_trap_frame) == RV_TF_SIZE, "trap frame size");
 
 #define RV_SCAUSE_INTERRUPT (UINT64_C(1) << 63)
+#define RV_SSTATUS_UXL64 (UINT64_C(2) << 32)
 
 enum {
     RV_EXCEPTION_ILLEGAL = 2,
@@ -69,7 +70,8 @@ void riscv_trap_init(void);
 void riscv_ipi_enable(void);
 bool riscv_exception_register(unsigned int cause, riscv_exception_handler_t handler);
 bool riscv_exception_unregister(unsigned int cause);
-/* Return a frame on the interrupted S-mode thread's stack for rescheduling. */
-struct riscv_trap_frame *riscv_trap_dispatch(struct riscv_trap_frame *frame);
+/* Zero resumes the frame, an aligned frame requests kernel rescheduling, and
+ * a tagged kernel stack unwinds execution of a user process. */
+uintptr_t riscv_trap_dispatch(struct riscv_trap_frame *frame);
 
 #endif

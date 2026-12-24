@@ -53,6 +53,8 @@ struct cpu {
     struct thread *idle;
     struct thread *exited;
     struct runqueue runqueue;
+    struct wait_queue tick_waiters;
+    uint64_t ticks;
     bool preempt_requested;
 };
 
@@ -86,6 +88,8 @@ bool thread_create_on(unsigned int cpu, thread_entry_t entry, void *argument);
 bool thread_migrate(unsigned int cpu);
 const struct thread *thread_current(void);
 void thread_yield(void);
+/* Sleep until a local scheduler tick. The idle thread cannot block. */
+bool thread_wait_tick(void);
 _Noreturn void thread_exit(void);
 
 /*

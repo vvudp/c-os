@@ -1,5 +1,6 @@
 #include "trap.h"
 #include <riscv_cpu.h>
+#include <riscv_user.h>
 
 #include <cos/early_console.h>
 #include <cos/irq.h>
@@ -13,7 +14,7 @@ static riscv_exception_handler_t exception_handlers[COS_MAX_CPUS][EXCEPTION_COUN
 
 void riscv_trap_init(void)
 {
-    __asm__ volatile ("csrw sscratch, %0\n\tcsrw stvec, %1"
+    __asm__ volatile ("sd gp, 8(%0)\n\tcsrw sscratch, %0\n\tcsrw stvec, %1"
                       :: "r"(riscv_cpu_trap_top()), "r"(riscv_trap_entry) : "memory");
 }
 
@@ -70,12 +71,19 @@ static _Noreturn void trap_fatal(const char *reason, const struct riscv_trap_fra
     }
 }
 
-struct riscv_trap_frame *riscv_trap_dispatch(struct riscv_trap_frame *frame)
+uintptr_t riscv_trap_dispatch(struct riscv_trap_frame *frame)
 {
     uint64_t cause = frame->scause & ~RV_SCAUSE_INTERRUPT;
+    bool user = (frame->sstatus & RV_SSTATUS_SPP) == 0;
+    if (user && !riscv_user_enter_kernel()) {
+        trap_fatal("BOOT:FAIL unexpected user trap\n", frame);
+    }
 
     switch (riscv_trap_kind(frame->scause)) {
     case RISCV_TRAP_ECALL:
+        if (user && cause == RV_ECALL_USER) {
+            return riscv_user_syscall(frame);
+        }
         trap_fatal("BOOT:FAIL unsupported system call\n", frame);
     case RISCV_TRAP_INTERRUPT:
         if (cause == RV_IRQ_SUPERVISOR_SOFTWARE) {
@@ -84,19 +92,24 @@ struct riscv_trap_frame *riscv_trap_dispatch(struct riscv_trap_frame *frame)
         } else if (cause != RV_IRQ_SUPERVISOR_TIMER || !irq_dispatch(IRQ_LOCAL_TIMER)) {
             trap_fatal("BOOT:FAIL unhandled interrupt\n", frame);
         }
-        if (sched_take_preempt_request() && (frame->sstatus & RV_SSTATUS_SPP) != 0) {
+        if (user) {
+            return riscv_user_interrupt(frame, sched_take_preempt_request());
+        }
+        if (sched_take_preempt_request()) {
             struct riscv_trap_frame *saved = (void *)(uintptr_t)(frame->x[2] - sizeof(*frame));
             *saved = *frame;
-            return saved;
+            return (uintptr_t)saved;
         }
-        return NULL;
+        return 0;
     case RISCV_TRAP_EXCEPTION:
-        if ((frame->sstatus & RV_SSTATUS_SPP) != 0 && cause < EXCEPTION_COUNT &&
-            exception_handlers[cpu_index()][cause] != NULL) {
+        if (user) {
+            return riscv_user_fault(frame);
+        }
+        if (cause < EXCEPTION_COUNT && exception_handlers[cpu_index()][cause] != NULL) {
             uint64_t resume_pc = frame->sepc;
             if (exception_handlers[cpu_index()][cause](frame, &resume_pc) && (resume_pc & 1) == 0) {
                 frame->sepc = resume_pc;
-                return NULL;
+                return 0;
             }
         }
         trap_fatal("BOOT:FAIL unhandled exception\n", frame);

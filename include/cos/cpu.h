@@ -9,5 +9,7 @@
 unsigned int cpu_index(void);
 uint64_t cpu_online_mask(void);
 void cpu_reschedule(unsigned int index);
+/* Wait for a local interrupt. May return spuriously. */
+void cpu_wait_interrupt(void);
 
 #endif

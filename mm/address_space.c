@@ -25,7 +25,8 @@ static bool page_aligned(uint64_t address)
 
 static bool valid_permissions(unsigned int permissions)
 {
-    return permissions != 0 && (permissions & ~(VM_READ | VM_WRITE | VM_EXEC)) == 0 &&
+    return (permissions & (VM_READ | VM_WRITE | VM_EXEC)) != 0 &&
+           (permissions & ~(VM_READ | VM_WRITE | VM_EXEC | VM_USER)) == 0 &&
            (!(permissions & VM_WRITE) || ((permissions & VM_READ) && !(permissions & VM_EXEC)));
 }
 
@@ -124,6 +125,21 @@ bool address_space_protect(struct address_space *space, virt_addr_t va, unsigned
 
     bool enabled = spin_lock_irqsave(&vm_lock);
     bool success = space->tables != NULL && arch_mmu.protect(space, va, permissions);
+    if (success) {
+        sync_active(space);
+    }
+    spin_unlock_irqrestore(&vm_lock, enabled);
+    return success;
+}
+
+bool address_space_replace(struct address_space *space, virt_addr_t va, phys_addr_t pa,
+                           unsigned int permissions)
+{
+    if (!page_aligned(va) || !page_aligned(pa) || !valid_permissions(permissions)) {
+        return false;
+    }
+    bool enabled = spin_lock_irqsave(&vm_lock);
+    bool success = space->tables != NULL && arch_mmu.replace(space, va, pa, permissions);
     if (success) {
         sync_active(space);
     }

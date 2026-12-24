@@ -64,6 +64,11 @@ void cpu_reschedule(unsigned int index)
     }
 }
 
+void cpu_wait_interrupt(void)
+{
+    __asm__ volatile ("wfi" ::: "memory");
+}
+
 void riscv_cpu_flush_remote(uint64_t mask)
 {
     for (unsigned int index = 0; index < COS_MAX_CPUS; ++index) {

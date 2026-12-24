@@ -140,6 +140,12 @@ static void test_remote_flush(struct address_space *space, const struct address_
     assert(address_space_current() == space && !address_space_destroy(&remote));
     assert(address_space_protect(&remote, HIGH_VA, VM_READ | VM_WRITE));
     assert(fences == local && remote_fences == 1);
+    struct vm_mapping replacement;
+    assert(!address_space_replace(&remote, HIGH_VA + PAGE_SIZE, TEST_PA, VM_READ));
+    assert(address_space_replace(&remote, HIGH_VA, TEST_PA + PAGE_SIZE, VM_READ | VM_USER));
+    assert(address_space_lookup(&remote, HIGH_VA, &replacement) &&
+           replacement.address == TEST_PA + PAGE_SIZE && replacement.permissions == (VM_READ | VM_USER));
+    assert(fences == local && remote_fences == 2);
     remote_needed_before_free = remote_fences + 1;
     assert(address_space_unmap(&remote, HIGH_VA, NULL));
     assert(remote_fences == remote_needed_before_free && fences == local);

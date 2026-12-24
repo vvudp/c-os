@@ -15,8 +15,8 @@ make debug
 ```
 
 - `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库目录即可使用该数据库。
-- `make run` 启动普通镜像，打印串口日志后在 `wfi` 循环等待。用 Ctrl-C 结束 QEMU。
-- `make test` 运行主机 FDT、物理页、内核堆、Sv39、MMIO、内存例程、IRQ 和定时器测试。QEMU 回归覆盖真实 MMIO、保护页、页权限、异常和定时中断。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。
+- `make run` 启动普通镜像，执行内置的 `build/user/init.elf`，随后显示 `cos$ ` 用户态 shell。可用 `cd`、`pwd`、`/bin/echo hello` 和 `help` 验证工作目录与外部程序。用 Ctrl-C 结束 QEMU。原生 RV64 syscall 约定见 [ABI 文档](docs/ABI.md)。
+- `make test` 运行主机 FDT、物理页、内核堆、Sv39、MMIO、内存例程、IRQ 和定时器测试。QEMU 回归覆盖真实 MMIO、保护页、页权限、异常和定时中断。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。普通镜像的串口 shell 测试记录在 `build/shell.log`。
 - `make test-smp` 运行四 hart 启动回归，覆盖跨核唤醒、迁移与远端 TLB 失效。可用 `QEMU_CPUS` 指定 `make run` 或 `make test` 的 hart 数。
 - `make debug` 暂停 CPU 并监听本机 TCP 1234。另开终端运行 `gdb build/kernel.elf`，执行 `target remote 127.0.0.1:1234`、`hbreak *_start` 和 `continue`。 [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)
 
@@ -45,4 +45,4 @@ OpenSBI 从 M 态交接至 `0x80200000` 的 S 态入口 `_start`，寄存器 `a0
 | [Makefile](Makefile)、[tools/compile_commands.py](tools/compile_commands.py) | 使用 Clang 交叉编译、LLD 静态链接，合并 Clang 的 `-MJ` 片段生成 clangd 数据库。 |
 | [tests/boot.py](tests/boot.py)、[tests/memory.c](tests/memory.c) | 验证启动标记顺序、QEMU 退出与超时，测试内存例程的重叠、零长度和无符号字节比较。 |
 
-设计和后续任务见 [总体架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md) 和 [当前状态](docs/STATUS.md)。
+设计和后续任务见 [总体架构](docs/ARCHITECTURE.md)、[路线图](docs/ROADMAP.md)、[VFS 设计](docs/VFS.md) 和 [当前状态](docs/STATUS.md)。

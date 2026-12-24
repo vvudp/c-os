@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "console.h"
 #include "virt_devices.h"
 #include "vm.h"
 
@@ -8,6 +9,7 @@
 #include <cos/kernel.h>
 #include <cos/memory_stats.h>
 #include <cos/page.h>
+#include <cos/process.h>
 #include <cos/sched.h>
 #include <cos/timer.h>
 #include <riscv_cpu.h>
@@ -22,6 +24,11 @@
 
 extern char __trap_stack_top[];
 extern void riscv_secondary_entry(void);
+extern const uint8_t user_init_elf[], user_init_elf_end[];
+extern const uint8_t user_echo_elf[], user_echo_elf_end[];
+#ifndef COS_BOOT_TEST
+extern const uint8_t user_shell_elf[], user_shell_elf_end[];
+#endif
 
 struct secondary_start {
     uintptr_t stack;
@@ -44,6 +51,8 @@ bool sched_wait_target_test(void);
 bool sync_target_test(void);
 bool workqueue_target_test(void);
 bool smp_target_test(struct address_space *space);
+bool user_target_test(const struct process_memory_ops *ops, void *memory);
+bool vfs_target_test(void);
 bool physical_target_test(const struct boot_memory *memory, const struct boot_allocator *boot);
 bool sv39_target_test(struct address_space *space, struct address_space *alternate,
                       phys_addr_t uart, phys_addr_t dtb);
@@ -56,6 +65,40 @@ static _Noreturn void boot_stop(void)
     for (;;) {
         __asm__ volatile ("wfi");
     }
+}
+
+static bool build_process_space(struct address_space *space, void *context)
+{
+    return qemu_virt_vm_build(space, context);
+}
+
+static const struct process_memory_ops process_memory = {
+    .build_space = build_process_space, .map_ram = qemu_virt_map_ram, .timer_hz = VIRT_TIMER_HZ,
+};
+
+static bool init_filesystems(void)
+{
+    struct vfs *vfs = vfs_system();
+    if (vfs_mount(vfs, "/", &tmpfs_ops) != 0) {
+        return false;
+    }
+    if (vfs_mkdir(vfs, "/dev") == 0 && vfs_mount(vfs, "/dev", &devfs_ops) == 0) {
+        if (vfs_add_device(vfs, "/dev/console", &devfs_ops, &qemu_console_ops, NULL) == 0 &&
+            vfs_mkdir(vfs, "/bin") == 0) {
+            struct file *file = NULL;
+            if (vfs_open(vfs, "/bin/echo", COS_O_CREAT | COS_O_WRONLY, &file) == 0) {
+                size_t size = (uintptr_t)user_echo_elf_end - (uintptr_t)user_echo_elf;
+                bool copied = vfs_write(file, user_echo_elf, size) == (int64_t)size;
+                vfs_file_put(file);
+                if (copied) {
+                    return true;
+                }
+            }
+        }
+        vfs_unmount(vfs, "/dev");
+    }
+    vfs_unmount(vfs, "/");
+    return false;
 }
 
 static _Noreturn void idle_loop(void)
@@ -136,7 +179,7 @@ static bool start_secondaries(struct address_space *space, const struct fdt_hart
 _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
 {
     uint32_t sbi_version;
-    struct boot_memory memory;
+    static struct boot_memory memory;
     struct boot_allocator boot = {0};
     struct fdt_harts harts;
 
@@ -240,10 +283,39 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
         boot_stop();
     }
     early_console_write_hex("C-OS: online harts = ", harts.count);
+    if (!init_filesystems()) {
+        early_console_write("BOOT:FAIL filesystem initialization failed\n");
+        boot_stop();
+    }
 #ifdef COS_BOOT_TEST
     if (harts.count > 1 && (!smp_target_test(space) || !early_console_write("SMP:PASS\n"))) {
         early_console_write("BOOT:FAIL SMP self-test failed\n");
         boot_stop();
+    }
+    if (!user_target_test(&process_memory, &memory)) {
+        early_console_write("BOOT:FAIL user process self-test failed\n");
+        boot_stop();
+    }
+    if (!vfs_target_test() || !early_console_write("VFS:PASS\n")) {
+        early_console_write("BOOT:FAIL VFS self-test failed\n");
+        boot_stop();
+    }
+#endif
+    struct process_result init;
+    size_t init_size = (uintptr_t)user_init_elf_end - (uintptr_t)user_init_elf;
+    bool ran_init = process_run(user_init_elf, init_size, "init", &process_memory, &memory, &init);
+#ifdef COS_BOOT_TEST
+    if (!ran_init || init.faulted || init.status != 0) {
+        early_console_write("BOOT:FAIL init user program failed\n");
+        boot_stop();
+    }
+#else
+    if (!ran_init) {
+        early_console_write("C-OS: could not launch init\n");
+    } else if (init.faulted) {
+        early_console_write_hex("C-OS: init fault cause = ", init.fault_cause);
+    } else if (init.status != 0) {
+        early_console_write_hex("C-OS: init exited with status = ", init.status);
     }
 #endif
     struct memory_stats usage;
@@ -260,6 +332,15 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
     early_console_write_hex("BOOT:FAIL SBI shutdown returned ", (uintptr_t)riscv_sbi_shutdown());
     boot_stop();
 #else
+    if (ran_init && !init.faulted && init.status == 0) {
+        struct process_result shell;
+        size_t size = (uintptr_t)user_shell_elf_end - (uintptr_t)user_shell_elf;
+        if (!process_run(user_shell_elf, size, "shell", &process_memory, &memory, &shell)) {
+            early_console_write("C-OS: could not launch shell\n");
+        } else if (shell.faulted) {
+            early_console_write_hex("C-OS: shell fault cause = ", shell.fault_cause);
+        }
+    }
     idle_loop();
 #endif
 }

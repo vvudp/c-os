@@ -19,17 +19,25 @@ KERNEL := $(BUILD)/kernel.elf
 TEST_KERNEL := $(BUILD)/kernel-test.elf
 LINKER_SCRIPT := platform/qemu-virt/kernel.ld
 
-TARGET_FLAGS := --target=riscv64-unknown-elf -march=rv64imac_zicsr -mabi=lp64 \
+TARGET_FLAGS := --target=riscv64-unknown-elf -march=rv64imac_zicsr_zifencei -mabi=lp64 \
                 -mcmodel=medany -mno-relax -msmall-data-limit=0
 INCLUDES := -Iinclude -Iarch/riscv64/include
 KERNEL_CFLAGS := -std=c17 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
                  -O2 -g -Wall -Wextra -Werror
+USER_INCLUDES := -Iinclude/uapi -Iuser/rv64 -Iuser/include
+USER_CFLAGS := $(KERNEL_CFLAGS) -fno-unwind-tables -fno-asynchronous-unwind-tables
+USER_LD := user/rv64/user.ld
+USER_INIT := $(BUILD)/user/init-blob.o
+USER_SHELL := $(BUILD)/user/shell-blob.o
+USER_ECHO := $(BUILD)/user/echo-blob.o
+USER_FIXTURE := $(BUILD)/user/fixture-blob.o
 
 SOURCES_C := arch/riscv64/context.c arch/riscv64/cpu.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
-             arch/riscv64/timer.c arch/riscv64/trap.c \
-             kernel/early_console.c kernel/irq.c kernel/main.c kernel/sched.c kernel/sync.c \
+             arch/riscv64/timer.c arch/riscv64/trap.c arch/riscv64/user.c \
+             fs/vfs.c fs/tmpfs.c fs/devfs.c fs/pipe.c \
+             kernel/early_console.c kernel/irq.c kernel/main.c kernel/process.c kernel/process_io.c kernel/process_vm.c kernel/sched.c kernel/sync.c \
              kernel/timer.c kernel/workqueue.c \
-             lib/fdt.c lib/memory.c mm/address_space.c mm/boot_memory.c mm/heap.c mm/ioremap.c \
+             lib/elf.c lib/fdt.c lib/memory.c mm/address_space.c mm/boot_memory.c mm/heap.c mm/ioremap.c \
              mm/memory_stats.c mm/page.c \
              platform/qemu-virt/boot.c platform/qemu-virt/early_uart.c platform/qemu-virt/memory.c \
              platform/qemu-virt/vm.c
@@ -39,7 +47,8 @@ TEST_BOOT := $(BUILD)/test/platform-boot.o
 TEST_PROBES := $(BUILD)/tests/trap.o $(BUILD)/tests/trap_probe.o $(BUILD)/tests/physical_target.o \
                $(BUILD)/tests/sv39_target.o $(BUILD)/tests/sv39_probe.o \
                $(BUILD)/tests/sched_target.o $(BUILD)/tests/sched_probe.o $(BUILD)/tests/wait_target.o \
-               $(BUILD)/tests/sync_target.o $(BUILD)/tests/workqueue_target.o $(BUILD)/tests/smp_target.o
+               $(BUILD)/tests/sync_target.o $(BUILD)/tests/workqueue_target.o $(BUILD)/tests/smp_target.o \
+               $(BUILD)/tests/user_target.o $(BUILD)/tests/vfs_target.o
 TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT) $(TEST_PROBES)
 COMPILE_FRAGMENTS := $(OBJECTS:.o=.json)
 
@@ -47,7 +56,7 @@ QEMU_FLAGS := -machine virt -accel tcg -cpu rv64 -smp $(QEMU_CPUS) -m $(QEMU_MEM
               -bios "$(OPENSBI)" -display none -serial "$(QEMU_SERIAL)" -monitor none -no-reboot
 
 .PHONY: all run debug test test-smp
-all: $(KERNEL) compile_commands.json
+all: $(KERNEL) $(BUILD)/user/init.elf $(BUILD)/user/shell.elf compile_commands.json
 
 $(BUILD)/%.o $(BUILD)/%.json &: %.c Makefile
 	@mkdir -p "$(@D)"
@@ -64,11 +73,35 @@ $(TEST_BOOT): platform/qemu-virt/boot.c Makefile
 	$(CLANG) $(TARGET_FLAGS) $(INCLUDES) $(KERNEL_CFLAGS) -DCOS_BOOT_TEST \
 	    -MMD -MP -c "$<" -o "$@"
 
-$(KERNEL): $(OBJECTS) $(LINKER_SCRIPT) Makefile
-	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS)
+$(BUILD)/user/crt0.o: user/rv64/crt0.S include/uapi/cos/syscall.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(USER_INCLUDES) -c "$<" -o "$@"
 
-$(TEST_KERNEL): $(TEST_OBJECTS) $(LINKER_SCRIPT) Makefile
-	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(TEST_OBJECTS)
+$(BUILD)/user/%.o: user/%.c user/include/coslib.h user/rv64/syscall.h include/uapi/cos/syscall.h include/uapi/cos/fs.h include/uapi/cos/process.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(USER_INCLUDES) $(USER_CFLAGS) -c "$<" -o "$@"
+
+$(BUILD)/user/fixture.o: tests/user_fixture.c user/include/coslib.h user/rv64/syscall.h include/uapi/cos/syscall.h include/uapi/cos/fs.h include/uapi/cos/process.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) $(USER_INCLUDES) $(USER_CFLAGS) -c "$<" -o "$@"
+
+$(BUILD)/user/memory.o: lib/memory.c include/cos/memory.h Makefile
+	@mkdir -p "$(@D)"
+	$(CLANG) $(TARGET_FLAGS) -Iinclude $(USER_CFLAGS) -c "$<" -o "$@"
+
+$(BUILD)/user/%.elf: $(BUILD)/user/crt0.o $(BUILD)/user/%.o $(BUILD)/user/libc.o $(BUILD)/user/memory.o $(USER_LD) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined --strip-debug -T "$(USER_LD)" -o "$@" $(filter %.o,$^)
+
+$(BUILD)/user/%-blob.o: user/rv64/embed.S $(BUILD)/user/%.elf Makefile
+	$(CLANG) $(TARGET_FLAGS) -DUSER_IMAGE=user_$*_elf -DUSER_IMAGE_END=user_$*_elf_end \
+	    -DUSER_ELF='"$(BUILD)/user/$*.elf"' -c "$<" -o "$@"
+
+$(KERNEL): $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO)
+
+$(TEST_KERNEL): $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" \
+	    $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO)
 
 compile_commands.json: $(COMPILE_FRAGMENTS) tools/compile_commands.py
 	$(PYTHON) tools/compile_commands.py "$@" $(COMPILE_FRAGMENTS)
@@ -135,10 +168,12 @@ test: all $(TEST_KERNEL) $(BUILD)/test/memory $(BUILD)/test/irq-timer \
 	$(BUILD)/test/buddy
 	$(BUILD)/test/heap
 	$(BUILD)/test/sv39
-	$(PYTHON) tests/boot.py --memory-tests --vm-tests --mm-tests --trap-tests --sched-tests \
+	$(PYTHON) tests/boot.py --memory-tests --vm-tests --mm-tests --trap-tests --sched-tests --user-tests --vfs-tests \
 	    --cpus "$(QEMU_CPUS)" --timeout "$(BOOT_TIMEOUT)" \
 	    --log "$(BUILD)/boot.log" \
 	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(TEST_KERNEL)"
+	$(PYTHON) tests/shell.py --timeout "$(BOOT_TIMEOUT)" --log "$(BUILD)/shell.log" \
+	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(KERNEL)"
 
 test-smp:
 	$(MAKE) test QEMU_CPUS=4
