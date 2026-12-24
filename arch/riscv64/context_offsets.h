@@ -1,0 +1,9 @@
+#ifndef COS_RISCV64_CONTEXT_OFFSETS_H
+#define COS_RISCV64_CONTEXT_OFFSETS_H
+
+#define RV_CONTEXT_RA 0
+#define RV_CONTEXT_S(index) (8 + (index) * 8)
+#define RV_CONTEXT_SIZE 112
+#define RV_CONTEXT_ALIGN 16
+
+#endif

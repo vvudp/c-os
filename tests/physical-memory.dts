@@ -1,0 +1,44 @@
+/dts-v1/;
+
+/memreserve/ 0x800030ff 2;
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    memory@80000003 {
+        device_type = "memory";
+        reg = <0 0x80000003 0 0xfffd>, <1 0x2000 0 0x4000>;
+    };
+
+    memory@90000000 {
+        device_type = "memory";
+        reg = <0 0x90000000 0 0x2000>;
+        status = "disabled";
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        firmware@80007000 {
+            reg = <0 0x80007000 0 0x1001>;
+            no-map;
+        };
+
+        buffer@100003000 {
+            reg = <1 0x3000 0 1>;
+        };
+
+        inactive@8000b000 {
+            reg = <0 0x8000b000 0 0x1000>;
+            status = "disabled";
+        };
+    };
+
+    chosen {
+        linux,initrd-start = <0x8000a001>;
+        linux,initrd-end = <0x8000b000>;
+    };
+};

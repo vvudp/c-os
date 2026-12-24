@@ -4,7 +4,7 @@ C-OS 是以 freestanding C17 开发的模块化宏内核。当前实现启动单
 
 ## 构建与运行
 
-主机需要 Clang/LLVM、LLD、GNU Make 4.3 或以上、Python 3.9 或以上和带 RV64 OpenSBI 固件的 `qemu-system-riscv64`。
+主机需要 Clang/LLVM、LLD、GNU Make 4.3 或以上、Python 3.9 或以上和带 RV64 OpenSBI 固件的 `qemu-system-riscv64`。`make test` 还需要设备树编译器 `dtc`。
 
 ```sh
 make
@@ -15,14 +15,14 @@ make debug
 
 - `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库目录即可使用该数据库。
 - `make run` 启动普通镜像，打印串口日志后在 `wfi` 循环等待。用 Ctrl-C 结束 QEMU。
-- `make test` 运行主机内存、IRQ 和定时器测试，再运行 QEMU 启动、异常和定时中断测试。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。
+- `make test` 运行主机 FDT、物理页、内核堆、Sv39、MMIO、内存例程、IRQ 和定时器测试。QEMU 回归覆盖真实 MMIO、保护页、页权限、异常和定时中断。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。
 - `make debug` 暂停 CPU 并监听本机 TCP 1234。另开终端运行 `gdb build/kernel.elf`，执行 `target remote 127.0.0.1:1234`、`hbreak *_start` 和 `continue`。 [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)
 
 可用 `OPENSBI=/path/to/fw_dynamic.bin` 选择固件，通过 `QEMU_MEMORY=256M` 修改 RAM，或通过 `BOOT_TIMEOUT=15` 修改测试超时秒数。在无法使用 TCP 的环境中，先运行 `make`，再从 GDB 用 `target remote | make -s debug GDB_ENDPOINT=stdio QEMU_SERIAL=file:build/debug.log` 启动调试。串口写入文件，GDB 协议使用进程管道。
 
 ## 启动路径与文件
 
-OpenSBI 从 M 态交接至 `0x80200000` 的 S 态入口 `_start`，寄存器 `a0` 和 `a1` 分别携带 hart ID 与 DTB 物理地址。QEMU `virt` 的 DRAM 起点为 `0x80000000`，当前链接布局避开底部 2 MiB 的固件区。启动路径使用裸地址。 [QEMU virt 启动文档](https://www.qemu.org/docs/master/system/riscv/virt.html)
+OpenSBI 从 M 态交接至 `0x80200000` 的 S 态入口 `_start`，寄存器 `a0` 和 `a1` 分别携带 hart ID 与 DTB 物理地址。QEMU `virt` 的 DRAM 起点为 `0x80000000`，当前链接布局避开底部 2 MiB 的固件区。引导阶段先使用裸地址，建立内核页表后启用 Sv39。 [QEMU virt 启动文档](https://www.qemu.org/docs/master/system/riscv/virt.html)
 
 | 文件 | 作用 |
 | --- | --- |
@@ -35,6 +35,11 @@ OpenSBI 从 M 态交接至 `0x80200000` 的 S 态入口 `_start`，寄存器 `a0
 | [arch/riscv64/trap_entry.S](arch/riscv64/trap_entry.S)、[arch/riscv64/trap.c](arch/riscv64/trap.c) | 陷阱栈、寄存器现场、异常和中断分发，以及 `sret` 返回。 |
 | [kernel/irq.c](kernel/irq.c)、[kernel/timer.c](kernel/timer.c)、[arch/riscv64/timer.c](arch/riscv64/timer.c) | 通用 IRQ 注册和分发、单次事件管理及 SBI TIME 硬件后端。 |
 | [lib/memory.c](lib/memory.c) | 提供 `memcpy`、`memmove`、`memset` 和 `memcmp`，供 freestanding 内核链接。 |
+| [lib/fdt.c](lib/fdt.c)、[platform/qemu-virt/memory.c](platform/qemu-virt/memory.c) | 解析物理 RAM 与 FDT 保留区，补充固件、内核与 DTB 自身的保留区。 |
+| [mm/boot_memory.c](mm/boot_memory.c)、[mm/page.c](mm/page.c) | 提供引导分配器、页描述符，以及以 4 KiB 为单位的 Buddy 物理页分配与回收。 |
+| [mm/address_space.c](mm/address_space.c)、[arch/riscv64/sv39.c](arch/riscv64/sv39.c)、[platform/qemu-virt/vm.c](platform/qemu-virt/vm.c) | 通用地址空间生命周期、映射与本地 TLB 同步，Sv39 页表后端，以及 virt 启动映射。 |
+| [mm/heap.c](mm/heap.c)、[mm/ioremap.c](mm/ioremap.c)、[mm/memory_stats.c](mm/memory_stats.c) | 内核堆、带保护页的 MMIO 映射，以及物理页、堆和 MMIO 使用快照。 |
+| [kernel/sched.c](kernel/sched.c)、[arch/riscv64/switch.S](arch/riscv64/switch.S) | 单 hart 内核线程、FIFO Round-robin、退出回收与 RV64 上下文切换。 |
 | [Makefile](Makefile)、[tools/compile_commands.py](tools/compile_commands.py) | 使用 Clang 交叉编译、LLD 静态链接，合并 Clang 的 `-MJ` 片段生成 clangd 数据库。 |
 | [tests/boot.py](tests/boot.py)、[tests/memory.c](tests/memory.c) | 验证启动标记顺序、QEMU 退出与超时，测试内存例程的重叠、零长度和无符号字节比较。 |
 
