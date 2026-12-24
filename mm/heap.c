@@ -1,6 +1,6 @@
 #include <cos/heap.h>
 
-#include <cos/irq.h>
+#include <cos/spinlock.h>
 #include <cos/memory.h>
 
 #define HEAP_ALIGNMENT _Alignof(max_align_t)
@@ -23,6 +23,8 @@ struct large_object {
     size_t requested;
     unsigned int order;
 };
+
+static struct spinlock heap_lock;
 
 static struct slab_cache caches[] = {
     {.payload = 16}, {.payload = 32}, {.payload = 64}, {.payload = 128},
@@ -141,7 +143,7 @@ void *kmalloc(size_t size)
         return NULL;
     }
 
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&heap_lock);
     void *result = NULL;
     if (size <= UINT64_MAX - stats.live_bytes && stats.live_objects != SIZE_MAX) {
         size_t index = 0;
@@ -156,7 +158,7 @@ void *kmalloc(size_t size)
             stats.live_bytes += size;
         }
     }
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&heap_lock, enabled);
     return result;
 }
 
@@ -226,15 +228,15 @@ bool kfree(void *pointer)
     if (pointer == NULL) {
         return true;
     }
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&heap_lock);
     bool freed = free_object((uintptr_t)pointer);
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&heap_lock, enabled);
     return freed;
 }
 
 void kheap_read_stats(struct heap_stats *out)
 {
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&heap_lock);
     *out = stats;
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&heap_lock, enabled);
 }

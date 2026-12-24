@@ -43,6 +43,7 @@ riscv_trap_entry:
     sd t4, RV_TF_X(29)(sp)
     sd t5, RV_TF_X(30)(sp)
     sd t6, RV_TF_X(31)(sp)
+    ld tp, RV_TF_SIZE(sp)
 
     csrr t0, sepc
     sd t0, RV_TF_SEPC(sp)
@@ -56,6 +57,14 @@ riscv_trap_entry:
     mv a0, sp
     call riscv_trap_dispatch
 
+    beqz a0, .Lrestore
+    /* Keep the suspended frame on the thread stack and release the trap stack. */
+    addi t0, sp, RV_TF_SIZE
+    csrw sscratch, t0
+    mv sp, a0
+    call thread_yield
+
+.Lrestore:
     /* SIE stays clear until sret copies SPIE back into it. */
     ld t0, RV_TF_SEPC(sp)
     csrw sepc, t0
@@ -65,7 +74,6 @@ riscv_trap_entry:
 
     ld ra, RV_TF_X(1)(sp)
     ld gp, RV_TF_X(3)(sp)
-    ld tp, RV_TF_X(4)(sp)
     ld t1, RV_TF_X(6)(sp)
     ld t2, RV_TF_X(7)(sp)
     ld s0, RV_TF_X(8)(sp)
@@ -93,8 +101,9 @@ riscv_trap_entry:
     ld t5, RV_TF_X(30)(sp)
     ld t6, RV_TF_X(31)(sp)
 
-    addi t0, sp, RV_TF_SIZE
+    ld t0, 0(tp)
     csrw sscratch, t0
+    ld tp, RV_TF_X(4)(sp)
     ld t0, RV_TF_X(5)(sp)
     ld sp, RV_TF_X(2)(sp)
     sret

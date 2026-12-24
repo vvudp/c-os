@@ -5,7 +5,7 @@
 
 struct arch_mmu_ops {
     /*
-     * The common layer holds local IRQs masked across these calls. The
+     * The common layer holds the VM lock with local IRQs masked. The
      * architecture selects the VA and PA limits and native PTE format.
      */
     bool (*init)(struct address_space *space);
@@ -13,6 +13,8 @@ struct arch_mmu_ops {
     /* Success retires all local translations. Failure leaves the old root usable. */
     bool (*activate)(const struct address_space *space);
     void (*flush_local)(void);
+    /* Complete invalidation synchronously on the specified logical CPUs. */
+    void (*flush_remote)(uint64_t cpu_mask);
     bool (*map)(struct address_space *space, virt_addr_t va, phys_addr_t pa,
                 unsigned int permissions);
     /*

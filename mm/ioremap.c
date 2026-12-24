@@ -1,6 +1,6 @@
 #include <cos/ioremap.h>
 
-#include <cos/irq.h>
+#include <cos/spinlock.h>
 
 #define IO_MAPPING_MAX 32
 
@@ -10,6 +10,8 @@ struct io_mapping {
     size_t offset;
     phys_addr_t physical;
 };
+
+static struct spinlock io_lock;
 
 static struct {
     struct address_space *space;
@@ -124,11 +126,11 @@ volatile void *ioremap(phys_addr_t address, size_t size)
         return NULL;
     }
 
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&io_lock);
     struct io_mapping *entry = free_entry();
     size_t first;
     if (entry == NULL || !find_gap(pages, &first)) {
-        irq_local_restore(enabled);
+        spin_unlock_irqrestore(&io_lock, enabled);
         return NULL;
     }
 
@@ -139,7 +141,7 @@ volatile void *ioremap(phys_addr_t address, size_t size)
         if (!address_space_map(arena.space, base + offset_in_view, physical + offset_in_view,
                                VM_READ | VM_WRITE)) {
             unmap_prefix(base, mapped);
-            irq_local_restore(enabled);
+            spin_unlock_irqrestore(&io_lock, enabled);
             return NULL;
         }
     }
@@ -147,7 +149,7 @@ volatile void *ioremap(phys_addr_t address, size_t size)
     *entry = (struct io_mapping){first, pages, offset, physical};
     ++arena.stats.mappings;
     arena.stats.mapped_pages += pages;
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&io_lock, enabled);
     return (volatile void *)(base + offset);
 }
 
@@ -170,7 +172,7 @@ bool iounmap(const volatile void *mapping)
         return false;
     }
 
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&io_lock);
     bool removed = false;
     for (size_t i = 0; i < IO_MAPPING_MAX; ++i) {
         struct io_mapping *entry = &arena.mappings[i];
@@ -187,13 +189,13 @@ bool iounmap(const volatile void *mapping)
         }
         break;
     }
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&io_lock, enabled);
     return removed;
 }
 
 void ioremap_read_stats(struct io_stats *out)
 {
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&io_lock);
     *out = arena.stats;
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&io_lock, enabled);
 }

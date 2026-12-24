@@ -1,6 +1,6 @@
 #include <cos/page.h>
 
-#include <cos/irq.h>
+#include <cos/spinlock.h>
 
 enum page_state {
     PAGE_INTERIOR,
@@ -20,6 +20,8 @@ struct page_span {
     struct phys_range range;
     struct page *pages;
 };
+
+static struct spinlock page_lock;
 
 static struct page_span spans[BOOT_FREE_MAX];
 static size_t span_count;
@@ -144,13 +146,13 @@ const struct page *page_alloc_order(unsigned int order)
         return NULL;
     }
 
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&page_lock);
     unsigned int found = order;
     while (found <= PAGE_MAX_ORDER && free_lists[found] == NULL) {
         ++found;
     }
     if (found > PAGE_MAX_ORDER) {
-        irq_local_restore(enabled);
+        spin_unlock_irqrestore(&page_lock, enabled);
         return NULL;
     }
 
@@ -163,7 +165,7 @@ const struct page *page_alloc_order(unsigned int order)
     page->order = order;
     page->state = PAGE_ALLOCATED;
     free_count -= block_pages(order);
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&page_lock, enabled);
     return page;
 }
 
@@ -211,12 +213,12 @@ bool page_free_order(phys_addr_t address, unsigned int order)
         const struct page_span *span = &spans[i];
         if (address >= span->range.start && address < span->range.end) {
             struct page *page = &span->pages[(address - span->range.start) / PAGE_SIZE];
-            bool enabled = irq_local_save();
+            bool enabled = spin_lock_irqsave(&page_lock);
             bool allocated = page->state == PAGE_ALLOCATED && page->order == order;
             if (allocated) {
                 release_block(span, page, order);
             }
-            irq_local_restore(enabled);
+            spin_unlock_irqrestore(&page_lock, enabled);
             return allocated;
         }
     }
@@ -230,9 +232,9 @@ bool page_free(phys_addr_t address)
 
 size_t page_free_count(void)
 {
-    bool enabled = irq_local_save();
+    bool enabled = spin_lock_irqsave(&page_lock);
     size_t count = free_count;
-    irq_local_restore(enabled);
+    spin_unlock_irqrestore(&page_lock, enabled);
     return count;
 }
 

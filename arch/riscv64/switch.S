@@ -6,6 +6,7 @@
     .type arch_context_switch, @function
 arch_context_switch:
     /* a0 points to the old context slot. a1 is the incoming saved stack pointer. */
+    /* tp belongs to this hart and must not follow a migrated thread. */
     addi sp, sp, -RV_CONTEXT_SIZE
     sd ra, RV_CONTEXT_RA(sp)
     sd s0, RV_CONTEXT_S(0)(sp)

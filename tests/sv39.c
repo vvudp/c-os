@@ -1,4 +1,5 @@
 #include <cos/irq.h>
+#include <cos/cpu.h>
 #include <cos/address_space.h>
 #include <cos/ioremap.h>
 #include <sv39_hw.h>
@@ -20,8 +21,22 @@ static unsigned int budget = TABLE_COUNT;
 static bool irq_enabled = true;
 static unsigned int fences;
 static unsigned int fence_needed_before_free;
+static unsigned int remote_fences;
+static unsigned int remote_needed_before_free;
+static unsigned int simulated_cpu;
 static unsigned int switches;
 static bool switch_allowed = true;
+
+unsigned int cpu_index(void)
+{
+    return simulated_cpu;
+}
+
+void riscv_cpu_flush_remote(uint64_t mask)
+{
+    assert(!irq_enabled && mask == (UINT64_C(1) << 2));
+    ++remote_fences;
+}
 
 bool irq_local_save(void)
 {
@@ -85,6 +100,7 @@ static void *access(phys_addr_t pa)
 static void release(phys_addr_t pa)
 {
     assert(fences >= fence_needed_before_free);
+    assert(remote_fences >= remote_needed_before_free);
     used[table_index(pa)] = false;
     --live;
 }
@@ -110,6 +126,27 @@ static void test_switches(struct address_space *space, const struct address_spac
     assert(address_space_activate(space) && switches == 3);
     assert(address_space_unmap(&other, HIGH_VA, NULL) && fences == initial_fences + 1);
     assert(address_space_destroy(&other) && live == 1 && irq_enabled);
+}
+
+static void test_remote_flush(struct address_space *space, const struct address_space_table_ops *ops)
+{
+    struct address_space remote = {0};
+    assert(address_space_init(&remote, ops));
+    assert(address_space_map(&remote, HIGH_VA, TEST_PA, VM_READ));
+    simulated_cpu = 2;
+    assert(address_space_current() == NULL && address_space_activate(&remote));
+    simulated_cpu = 0;
+    unsigned int local = fences;
+    assert(address_space_current() == space && !address_space_destroy(&remote));
+    assert(address_space_protect(&remote, HIGH_VA, VM_READ | VM_WRITE));
+    assert(fences == local && remote_fences == 1);
+    remote_needed_before_free = remote_fences + 1;
+    assert(address_space_unmap(&remote, HIGH_VA, NULL));
+    assert(remote_fences == remote_needed_before_free && fences == local);
+    simulated_cpu = 2;
+    assert(address_space_activate(space));
+    simulated_cpu = 0;
+    assert(address_space_destroy(&remote) && live == 1);
 }
 
 static void test_ioremap(struct address_space *space)
@@ -220,6 +257,8 @@ int main(void)
 
     budget = TABLE_COUNT;
     test_switches(&space, &ops);
+    budget = TABLE_COUNT;
+    test_remote_flush(&space, &ops);
     test_ioremap(&space);
     puts("Address space, Sv39, TLB and ioremap tests passed");
     return 0;

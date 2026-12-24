@@ -1,3 +1,5 @@
+#include <trap_offsets.h>
+
     .text
     .balign 4
     .globl sched_probe_yield
@@ -82,3 +84,44 @@ sched_probe_yield:
     addi sp, sp, 112
     ret
     .size sched_probe_yield, . - sched_probe_yield
+
+    .balign 4
+    .globl sched_probe_preempt
+    .type sched_probe_preempt, @function
+sched_probe_preempt:
+    /* Enter with IRQs masked so the sentinels are live at the first eligible IRQ. */
+    addi sp, sp, -32
+    sd s0, 0(sp)
+    sd ra, 8(sp)
+    li t1, 0x135
+    sd t1, 16(sp)
+    li s0, 0x246
+    li t3, 0x357
+    li t6, 0x468
+    li a7, 0x579
+    csrsi sstatus, RV_SSTATUS_SIE
+.Lwait_for_peer:
+    lw t0, 0(a0)
+    bltu t0, a1, .Lwait_for_peer
+    fence r, rw
+
+    li a0, 0
+    andi t0, sp, 15
+    bnez t0, .Lpreempt_done
+    ld t0, 16(sp)
+    bne t0, t1, .Lpreempt_done
+    li t0, 0x246
+    bne s0, t0, .Lpreempt_done
+    li t0, 0x357
+    bne t3, t0, .Lpreempt_done
+    li t0, 0x468
+    bne t6, t0, .Lpreempt_done
+    li t0, 0x579
+    bne a7, t0, .Lpreempt_done
+    li a0, 1
+.Lpreempt_done:
+    ld s0, 0(sp)
+    ld ra, 8(sp)
+    addi sp, sp, 32
+    ret
+    .size sched_probe_preempt, . - sched_probe_preempt

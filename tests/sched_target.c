@@ -2,8 +2,11 @@
 
 #include <cos/heap.h>
 #include <cos/irq.h>
+#include <cos/timer.h>
+#include <stdatomic.h>
 
 extern bool sched_probe_yield(uintptr_t seed);
+extern bool sched_probe_preempt(const _Atomic unsigned int *progress, unsigned int target);
 
 struct sched_test {
     const struct thread *boot;
@@ -113,4 +116,101 @@ bool sched_target_test(void)
     return passed && !enabled && page_free_count() == free_pages &&
            before.live_objects == after.live_objects && before.live_bytes == after.live_bytes &&
            before.slab_pages == after.slab_pages && before.large_pages == after.large_pages;
+}
+
+struct preempt_test {
+    uint64_t interval;
+    _Atomic unsigned int progress;
+    unsigned int timer_calls;
+    bool first_valid;
+    bool second_valid;
+};
+
+enum preempt_progress {
+    FIRST_WAITING = 1,
+    SECOND_WAITING,
+    FIRST_RESUMED,
+    PREEMPT_DONE,
+};
+
+static void preempt_one_shot(void *argument)
+{
+    struct preempt_test *test = argument;
+    ++test->timer_calls;
+}
+
+static void preempt_first(void *argument)
+{
+    struct preempt_test *test = argument;
+    if (test->progress == PREEMPT_DONE) {
+        return;
+    }
+    const struct thread *self = thread_current();
+    bool enabled = irq_local_save();
+    uint64_t start = 0;
+    uint64_t now = 0;
+    bool armed = timer_read(&start) && timer_arm(start, preempt_one_shot, test);
+
+    if (armed) {
+        do {
+            timer_read(&now);
+        } while (now - start < 2 * test->interval);
+    }
+    bool deferred = test->progress == 0 && test->timer_calls == 0;
+    test->progress = FIRST_WAITING;
+    bool preserved = sched_probe_preempt(&test->progress, SECOND_WAITING);
+    bool restored = irq_local_save();
+    bool delivered = test->timer_calls == 1;
+    test->progress = FIRST_RESUMED;
+    irq_local_restore(restored);
+
+    /* Stay runnable until the second worker resumes its interrupted loop. */
+    while (test->progress < PREEMPT_DONE) {
+    }
+    test->first_valid = enabled && armed && deferred && preserved && restored && delivered &&
+                        thread_current() == self;
+}
+
+static void preempt_second(void *argument)
+{
+    struct preempt_test *test = argument;
+    const struct thread *self = thread_current();
+    while (test->progress < FIRST_WAITING) {
+    }
+    bool enabled = irq_local_save();
+    test->progress = SECOND_WAITING;
+    bool preserved = sched_probe_preempt(&test->progress, FIRST_RESUMED);
+    bool restored = irq_local_save();
+    test->second_valid = enabled && preserved && restored && thread_current() == self;
+    test->progress = PREEMPT_DONE;
+    irq_local_restore(restored);
+    thread_exit();
+}
+
+bool sched_preempt_target_test(uint64_t interval)
+{
+    const struct thread *boot = thread_current();
+    struct heap_stats before, after;
+    kheap_read_stats(&before);
+    size_t free_pages = page_free_count();
+    struct preempt_test test = {.interval = interval};
+    if (!thread_create(preempt_first, &test)) {
+        return false;
+    }
+    if (!thread_create(preempt_second, &test)) {
+        test.progress = PREEMPT_DONE;
+        thread_yield();
+        return false;
+    }
+
+    /* Even the bootstrap thread hands off to the workers without yielding. */
+    bool preserved = sched_probe_preempt(&test.progress, PREEMPT_DONE);
+    bool enabled = irq_local_save();
+    kheap_read_stats(&after);
+    return preserved && enabled && test.first_valid && test.second_valid && !timer_cancel() &&
+           thread_current() == boot && boot->state == THREAD_RUNNING &&
+           boot->task->thread_count == 1 && boot->task->threads == boot &&
+           page_free_count() == free_pages && before.live_objects == after.live_objects &&
+           before.live_bytes == after.live_bytes && before.slab_pages == after.slab_pages &&
+           before.large_pages == after.large_pages;
 }

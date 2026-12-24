@@ -1,19 +1,25 @@
 #include "trap.h"
+#include <riscv_cpu.h>
 
 #include <cos/early_console.h>
 #include <cos/irq.h>
+#include <cos/sched.h>
 
 #define EXCEPTION_COUNT 16U
 
-extern char __trap_stack_top[];
 extern void riscv_trap_entry(void);
 
-static riscv_exception_handler_t exception_handlers[EXCEPTION_COUNT];
+static riscv_exception_handler_t exception_handlers[COS_MAX_CPUS][EXCEPTION_COUNT];
 
 void riscv_trap_init(void)
 {
     __asm__ volatile ("csrw sscratch, %0\n\tcsrw stvec, %1"
-                      :: "r"(__trap_stack_top), "r"(riscv_trap_entry) : "memory");
+                      :: "r"(riscv_cpu_trap_top()), "r"(riscv_trap_entry) : "memory");
+}
+
+void riscv_ipi_enable(void)
+{
+    __asm__ volatile ("csrsi sie, %0" :: "i"(RV_SIE_SSIE) : "memory");
 }
 
 bool irq_local_save(void)
@@ -35,21 +41,21 @@ void irq_local_restore(bool enabled)
 bool riscv_exception_register(unsigned int cause, riscv_exception_handler_t handler)
 {
     if (cause >= EXCEPTION_COUNT || riscv_trap_kind(cause) != RISCV_TRAP_EXCEPTION ||
-        handler == NULL || exception_handlers[cause] != NULL) {
+        handler == NULL || exception_handlers[cpu_index()][cause] != NULL) {
         return false;
     }
 
-    exception_handlers[cause] = handler;
+    exception_handlers[cpu_index()][cause] = handler;
     return true;
 }
 
 bool riscv_exception_unregister(unsigned int cause)
 {
-    if (cause >= EXCEPTION_COUNT || exception_handlers[cause] == NULL) {
+    if (cause >= EXCEPTION_COUNT || exception_handlers[cpu_index()][cause] == NULL) {
         return false;
     }
 
-    exception_handlers[cause] = NULL;
+    exception_handlers[cpu_index()][cause] = NULL;
     return true;
 }
 
@@ -64,7 +70,7 @@ static _Noreturn void trap_fatal(const char *reason, const struct riscv_trap_fra
     }
 }
 
-void riscv_trap_dispatch(struct riscv_trap_frame *frame)
+struct riscv_trap_frame *riscv_trap_dispatch(struct riscv_trap_frame *frame)
 {
     uint64_t cause = frame->scause & ~RV_SCAUSE_INTERRUPT;
 
@@ -72,17 +78,25 @@ void riscv_trap_dispatch(struct riscv_trap_frame *frame)
     case RISCV_TRAP_ECALL:
         trap_fatal("BOOT:FAIL unsupported system call\n", frame);
     case RISCV_TRAP_INTERRUPT:
-        if (cause == RV_IRQ_SUPERVISOR_TIMER && irq_dispatch(IRQ_LOCAL_TIMER)) {
-            return;
+        if (cause == RV_IRQ_SUPERVISOR_SOFTWARE) {
+            __asm__ volatile ("csrci sip, %0" :: "i"(RV_SIE_SSIE) : "memory");
+            sched_request_preempt();
+        } else if (cause != RV_IRQ_SUPERVISOR_TIMER || !irq_dispatch(IRQ_LOCAL_TIMER)) {
+            trap_fatal("BOOT:FAIL unhandled interrupt\n", frame);
         }
-        trap_fatal("BOOT:FAIL unhandled interrupt\n", frame);
+        if (sched_take_preempt_request() && (frame->sstatus & RV_SSTATUS_SPP) != 0) {
+            struct riscv_trap_frame *saved = (void *)(uintptr_t)(frame->x[2] - sizeof(*frame));
+            *saved = *frame;
+            return saved;
+        }
+        return NULL;
     case RISCV_TRAP_EXCEPTION:
         if ((frame->sstatus & RV_SSTATUS_SPP) != 0 && cause < EXCEPTION_COUNT &&
-            exception_handlers[cause] != NULL) {
+            exception_handlers[cpu_index()][cause] != NULL) {
             uint64_t resume_pc = frame->sepc;
-            if (exception_handlers[cause](frame, &resume_pc) && (resume_pc & 1) == 0) {
+            if (exception_handlers[cpu_index()][cause](frame, &resume_pc) && (resume_pc & 1) == 0) {
                 frame->sepc = resume_pc;
-                return;
+                return NULL;
             }
         }
         trap_fatal("BOOT:FAIL unhandled exception\n", frame);

@@ -1,5 +1,8 @@
 #include "sv39_hw.h"
 
+#include <riscv_cpu.h>
+#include <stdatomic.h>
+
 #include <cos/arch_mmu.h>
 #include <cos/memory.h>
 
@@ -176,8 +179,13 @@ static bool map_page(struct address_space *space, virt_addr_t va, uint64_t pte)
     }
 
     *path.slots[0] = pte;
-    for (level = 1; level <= path.stop; ++level) {
+    for (level = 1; level < path.stop; ++level) {
         *path.slots[level] = table_pte(path.tables[level - 1].pa);
+    }
+    if (path.stop != 0) {
+        /* A hardware walk can observe the new branch as soon as it is linked. */
+        atomic_thread_fence(memory_order_release);
+        *path.slots[path.stop] = table_pte(path.tables[path.stop - 1].pa);
     }
     return true;
 }
@@ -210,10 +218,7 @@ static bool sv39_unmap_page(struct address_space *space, virt_addr_t va, phys_ad
     if (!canonical(va) || !leaf_path(space, va, &path)) {
         return false;
     }
-    if (old_pa != NULL) {
-        *old_pa = pte_address(*path.slots[0]);
-    }
-
+    phys_addr_t physical = pte_address(*path.slots[0]);
     *path.slots[0] = 0;
     unsigned int removed = 0;
     while (removed < SV39_ROOT_LEVEL && table_empty(path.tables[removed].entries)) {
@@ -225,6 +230,9 @@ static bool sv39_unmap_page(struct address_space *space, virt_addr_t va, phys_ad
     sync(space);
     for (unsigned int level = 0; level < removed; ++level) {
         space->tables->release(path.tables[level].pa);
+    }
+    if (old_pa != NULL) {
+        *old_pa = physical;
     }
     return true;
 }
@@ -259,6 +267,7 @@ const struct arch_mmu_ops arch_mmu = {
     .destroy = sv39_destroy,
     .activate = sv39_activate,
     .flush_local = riscv_sv39_fence,
+    .flush_remote = riscv_cpu_flush_remote,
     .map = sv39_map_page,
     .unmap = sv39_unmap_page,
     .protect = sv39_protect_page,

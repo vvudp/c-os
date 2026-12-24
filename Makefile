@@ -8,6 +8,7 @@ PYTHON ?= python3
 QEMU ?= qemu-system-riscv64
 OPENSBI ?= default
 QEMU_MEMORY ?= 128M
+QEMU_CPUS ?= 1
 QEMU_SERIAL ?= stdio
 GDB_PORT ?= 1234
 GDB_ENDPOINT ?= tcp:127.0.0.1:$(GDB_PORT)
@@ -24,9 +25,10 @@ INCLUDES := -Iinclude -Iarch/riscv64/include
 KERNEL_CFLAGS := -std=c17 -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
                  -O2 -g -Wall -Wextra -Werror
 
-SOURCES_C := arch/riscv64/context.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
+SOURCES_C := arch/riscv64/context.c arch/riscv64/cpu.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
              arch/riscv64/timer.c arch/riscv64/trap.c \
-             kernel/early_console.c kernel/irq.c kernel/main.c kernel/sched.c kernel/timer.c \
+             kernel/early_console.c kernel/irq.c kernel/main.c kernel/sched.c kernel/sync.c \
+             kernel/timer.c kernel/workqueue.c \
              lib/fdt.c lib/memory.c mm/address_space.c mm/boot_memory.c mm/heap.c mm/ioremap.c \
              mm/memory_stats.c mm/page.c \
              platform/qemu-virt/boot.c platform/qemu-virt/early_uart.c platform/qemu-virt/memory.c \
@@ -36,14 +38,15 @@ OBJECTS := $(SOURCES_ASM:%.S=$(BUILD)/%.o) $(SOURCES_C:%.c=$(BUILD)/%.o)
 TEST_BOOT := $(BUILD)/test/platform-boot.o
 TEST_PROBES := $(BUILD)/tests/trap.o $(BUILD)/tests/trap_probe.o $(BUILD)/tests/physical_target.o \
                $(BUILD)/tests/sv39_target.o $(BUILD)/tests/sv39_probe.o \
-               $(BUILD)/tests/sched_target.o $(BUILD)/tests/sched_probe.o
+               $(BUILD)/tests/sched_target.o $(BUILD)/tests/sched_probe.o $(BUILD)/tests/wait_target.o \
+               $(BUILD)/tests/sync_target.o $(BUILD)/tests/workqueue_target.o $(BUILD)/tests/smp_target.o
 TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT) $(TEST_PROBES)
 COMPILE_FRAGMENTS := $(OBJECTS:.o=.json)
 
-QEMU_FLAGS := -machine virt -accel tcg -cpu rv64 -smp 1 -m $(QEMU_MEMORY) \
+QEMU_FLAGS := -machine virt -accel tcg -cpu rv64 -smp $(QEMU_CPUS) -m $(QEMU_MEMORY) \
               -bios "$(OPENSBI)" -display none -serial "$(QEMU_SERIAL)" -monitor none -no-reboot
 
-.PHONY: all run debug test
+.PHONY: all run debug test test-smp
 all: $(KERNEL) compile_commands.json
 
 $(BUILD)/%.o $(BUILD)/%.json &: %.c Makefile
@@ -84,14 +87,15 @@ $(BUILD)/test/memory: tests/memory.c lib/memory.c include/cos/memory.h Makefile
 	    tests/memory.c lib/memory.c -o "$@"
 
 $(BUILD)/test/irq-timer: tests/irq_timer.c kernel/irq.c kernel/timer.c \
-                        include/cos/irq.h include/cos/timer.h Makefile
+                        include/cos/cpu.h include/cos/irq.h include/cos/timer.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror -Iinclude \
 	    tests/irq_timer.c kernel/irq.c kernel/timer.c -o "$@"
 
 $(BUILD)/test/physical-memory: tests/physical_memory.c lib/fdt.c mm/boot_memory.c mm/page.c \
                               include/cos/fdt.h include/cos/boot_memory.h include/cos/page.h \
-                              include/cos/irq.h include/cos/memory.h Makefile
+                              include/cos/cpu.h include/cos/irq.h include/cos/spinlock.h \
+                              include/cos/memory.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror -Iinclude \
 	    tests/physical_memory.c lib/fdt.c mm/boot_memory.c mm/page.c -o "$@"
@@ -101,7 +105,7 @@ $(BUILD)/test/physical-memory.dtb: tests/physical-memory.dts Makefile
 	$(DTC) -I dts -O dtb -o "$@" "$<"
 
 $(BUILD)/test/buddy: tests/buddy.c mm/boot_memory.c mm/page.c include/cos/boot_memory.h \
-                     include/cos/page.h include/cos/irq.h Makefile
+                     include/cos/page.h include/cos/irq.h include/cos/spinlock.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror -Iinclude \
 	    tests/buddy.c mm/boot_memory.c mm/page.c -o "$@"
@@ -109,13 +113,15 @@ $(BUILD)/test/buddy: tests/buddy.c mm/boot_memory.c mm/page.c include/cos/boot_m
 $(BUILD)/test/sv39: tests/sv39.c mm/address_space.c mm/ioremap.c arch/riscv64/sv39.c \
                     arch/riscv64/sv39_hw.h include/cos/ioremap.h \
                     include/cos/address_space.h include/cos/arch_mmu.h include/cos/boot_memory.h \
-                    include/cos/irq.h include/cos/memory.h Makefile
+                    include/cos/cpu.h include/cos/irq.h include/cos/spinlock.h \
+                    arch/riscv64/include/riscv_cpu.h include/cos/memory.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror $(INCLUDES) -Iarch/riscv64 \
 	    tests/sv39.c mm/address_space.c mm/ioremap.c arch/riscv64/sv39.c -o "$@"
 
 $(BUILD)/test/heap: tests/heap.c mm/heap.c mm/boot_memory.c mm/page.c include/cos/heap.h \
-                    include/cos/boot_memory.h include/cos/page.h include/cos/irq.h Makefile
+                    include/cos/boot_memory.h include/cos/page.h include/cos/irq.h \
+                    include/cos/spinlock.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) -std=c17 -O2 -Wall -Wextra -Werror -Iinclude \
 	    tests/heap.c mm/heap.c mm/boot_memory.c mm/page.c -o "$@"
@@ -130,8 +136,11 @@ test: all $(TEST_KERNEL) $(BUILD)/test/memory $(BUILD)/test/irq-timer \
 	$(BUILD)/test/heap
 	$(BUILD)/test/sv39
 	$(PYTHON) tests/boot.py --memory-tests --vm-tests --mm-tests --trap-tests --sched-tests \
-	    --timeout "$(BOOT_TIMEOUT)" \
+	    --cpus "$(QEMU_CPUS)" --timeout "$(BOOT_TIMEOUT)" \
 	    --log "$(BUILD)/boot.log" \
 	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(TEST_KERNEL)"
+
+test-smp:
+	$(MAKE) test QEMU_CPUS=4
 
 -include $(OBJECTS:.o=.d) $(TEST_BOOT:.o=.d) $(TEST_PROBES:.o=.d)

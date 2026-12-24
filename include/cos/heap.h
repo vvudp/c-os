@@ -14,7 +14,7 @@ struct heap_stats {
 bool kheap_init(boot_map_fn map);
 
 /*
- * Single-hart boot or normal context. kmalloc returns max_align_t-aligned
+ * Boot or normal context. kmalloc returns max_align_t-aligned
  * storage of unspecified contents, or NULL for zero size or failure.
  * kfree accepts NULL, rejects invalid/interior pointers and unallocated slots.
  * Ownership ends on successful free. A stale pointer can alias a later allocation.

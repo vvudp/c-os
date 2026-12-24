@@ -33,9 +33,9 @@ struct vm_mapping {
  * Zero-initialize before init. A live object is non-copyable and stays at its
  * original address. The space owns its table pages. The caller owns the mapped
  * frames and keeps the table operations alive until destroy. Destruction
- * requires an inactive space.
+ * requires a space inactive on every CPU.
  *
- * Boot or normal context, single CPU. A space must supply all live kernel
+ * Boot or normal context. A space must supply all live kernel
  * mappings before activation. Keep those mappings while it is active.
  * Activating a different space discards all previous local translations.
  * A failed switch leaves the current space unchanged.
@@ -49,7 +49,8 @@ const struct address_space *address_space_current(void);
  * Mutations take page bases. Lookup accepts an offset. Write requires read,
  * and W+X is forbidden. The caller synchronizes instruction fetch separately
  * when changing executable contents. Unmap may return the unmapped frame
- * and completes local invalidation before the frame may be reused.
+ * and completes invalidation on all CPUs using the space before the frame
+ * may be reused. Table operations run under the VM lock and may not reenter VM.
  */
 bool address_space_map(struct address_space *space, virt_addr_t va, phys_addr_t pa,
                        unsigned int permissions);

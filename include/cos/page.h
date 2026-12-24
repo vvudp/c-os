@@ -16,7 +16,7 @@ typedef void *(*boot_map_fn)(phys_addr_t address, size_t bytes);
 bool page_allocator_init(struct boot_allocator *boot, boot_map_fn map);
 
 /*
- * Single-hart normal or IRQ context. Local IRQs are masked during mutations.
+ * Normal or IRQ context. A spinlock with local IRQs masked protects mutations.
  * Order n allocates 2^n contiguous pages, aligned to the block size.
  * The caller owns the whole block, with unspecified contents, until free.
  * The descriptor is read-only. page_address requires a live allocation.

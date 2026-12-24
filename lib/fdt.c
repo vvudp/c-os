@@ -20,6 +20,8 @@ enum node_kind {
     NODE_RESERVED_MEMORY,
     NODE_CARVEOUT,
     NODE_CHOSEN,
+    NODE_CPUS,
+    NODE_CPU,
     NODE_OTHER,
 };
 
@@ -33,6 +35,7 @@ struct fdt_node {
     bool enabled;
     bool has_children;
     bool memory_type;
+    bool cpu_type;
     bool empty_ranges;
     uint32_t address_cells;
     uint32_t size_cells;
@@ -94,6 +97,10 @@ static enum node_kind child_kind(struct fdt_slice name, const struct fdt_node *p
     if (parent->kind == NODE_RESERVED_MEMORY && parent->enabled) {
         return NODE_CARVEOUT;
     }
+    if (parent->kind == NODE_CPUS && parent->enabled && name.size > sizeof("cpu@") &&
+        memcmp(name.data, "cpu@", 4) == 0) {
+        return NODE_CPU;
+    }
     if (parent->kind != NODE_ROOT) {
         return NODE_OTHER;
     }
@@ -106,6 +113,9 @@ static enum node_kind child_kind(struct fdt_slice name, const struct fdt_node *p
     }
     if (IS_STRING(name, "chosen")) {
         return NODE_CHOSEN;
+    }
+    if (IS_STRING(name, "cpus")) {
+        return NODE_CPUS;
     }
     return NODE_OTHER;
 }
@@ -139,6 +149,7 @@ static bool read_property(struct fdt_node *node, struct fdt_slice name, struct f
         node->reg = value;
     } else if (IS_STRING(name, "device_type")) {
         node->memory_type = IS_STRING(value, "memory");
+        node->cpu_type = IS_STRING(value, "cpu");
     } else if (node->kind == NODE_CHOSEN && IS_STRING(name, "linux,initrd-start")) {
         node->initrd_start = value;
     } else if (node->kind == NODE_CHOSEN && IS_STRING(name, "linux,initrd-end")) {
@@ -174,7 +185,7 @@ static bool read_reg(const struct fdt_node *node, const struct fdt_node *parent,
 }
 
 static bool finish_node(const struct fdt_node *node, const struct fdt_node *parent,
-                        struct boot_memory *memory)
+                        struct boot_memory *memory, struct fdt_harts *harts)
 {
     if (!node->enabled) {
         return true;
@@ -185,6 +196,20 @@ static bool finish_node(const struct fdt_node *node, const struct fdt_node *pare
     if (node->kind == NODE_CARVEOUT) {
         /* A dynamic carveout needs a consumer and placement policy. Fail closed. */
         return read_reg(node, parent, memory);
+    }
+    if (node->kind == NODE_CPU && harts != NULL) {
+        uint32_t cells = parent->address_cells;
+        if (!node->cpu_type || cells < 1 || cells > 2 || parent->size_cells != 0 ||
+            node->reg.size != cells * 4 || harts->count == COS_MAX_CPUS) {
+            return false;
+        }
+        uint64_t hart = read_cells(node->reg.data, cells);
+        for (size_t i = 0; i < harts->count; ++i) {
+            if (harts->ids[i] == hart) {
+                return false;
+            }
+        }
+        harts->ids[harts->count++] = hart;
     }
     if (node->kind == NODE_RESERVED_MEMORY) {
         return node->empty_ranges && node->address_cells == parent->address_cells &&
@@ -205,7 +230,7 @@ static bool finish_node(const struct fdt_node *node, const struct fdt_node *pare
 }
 
 static bool read_structure(struct fdt_slice input, struct fdt_slice strings,
-                           struct boot_memory *memory)
+                           struct boot_memory *memory, struct fdt_harts *harts)
 {
     struct fdt_node nodes[FDT_DEPTH_MAX];
     size_t depth = 0;
@@ -256,7 +281,7 @@ static bool read_structure(struct fdt_slice input, struct fdt_slice strings,
                 return false;
             }
             --depth;
-            if (!finish_node(&nodes[depth], depth != 0 ? &nodes[depth - 1] : NULL, memory)) {
+            if (!finish_node(&nodes[depth], depth != 0 ? &nodes[depth - 1] : NULL, memory, harts)) {
                 return false;
             }
         } else if (token == FDT_END) {
@@ -284,8 +309,8 @@ static bool read_reservations(struct fdt_slice input, struct boot_memory *memory
     return false;
 }
 
-bool fdt_read_memory(const void *blob, size_t available, struct boot_memory *memory,
-                     size_t *blob_size)
+bool fdt_read_boot(const void *blob, size_t available, struct boot_memory *memory,
+                   size_t *blob_size, struct fdt_harts *harts)
 {
     const uint8_t *header = blob;
     if (blob == NULL || memory == NULL || blob_size == NULL ||
@@ -309,14 +334,25 @@ bool fdt_read_memory(const void *blob, size_t available, struct boot_memory *mem
     }
 
     struct boot_memory parsed = {0};
+    struct fdt_harts detected = {0};
     if (!read_reservations((struct fdt_slice){header + reservations, structure - reservations},
                            &parsed) ||
         !read_structure((struct fdt_slice){header + structure, structure_size},
-                        (struct fdt_slice){header + strings, strings_size}, &parsed)) {
+                        (struct fdt_slice){header + strings, strings_size}, &parsed,
+                        harts == NULL ? NULL : &detected)) {
         return false;
     }
 
     *memory = parsed;
     *blob_size = total;
+    if (harts != NULL) {
+        *harts = detected;
+    }
     return true;
+}
+
+bool fdt_read_memory(const void *blob, size_t available, struct boot_memory *memory,
+                     size_t *blob_size)
+{
+    return fdt_read_boot(blob, available, memory, blob_size, NULL);
 }

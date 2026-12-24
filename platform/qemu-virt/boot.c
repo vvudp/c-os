@@ -9,15 +9,41 @@
 #include <cos/memory_stats.h>
 #include <cos/page.h>
 #include <cos/sched.h>
+#include <cos/timer.h>
+#include <riscv_cpu.h>
 #include <riscv_timer.h>
 #include <sbi.h>
 #include <trap.h>
 
 #include <stdint.h>
+#include <stdatomic.h>
+
+#define HART_STACK_SIZE (16U * 1024U)
+
+extern char __trap_stack_top[];
+extern void riscv_secondary_entry(void);
+
+struct secondary_start {
+    uintptr_t stack;
+    uintptr_t index;
+};
+
+_Static_assert(offsetof(struct secondary_start, index) == 8, "RV64 HSM entry offset");
+
+static struct secondary_start secondary_start[COS_MAX_CPUS - 1];
+static uintptr_t secondary_harts[COS_MAX_CPUS - 1];
+static _Alignas(16) unsigned char secondary_stacks[COS_MAX_CPUS - 1][HART_STACK_SIZE];
+static _Alignas(16) unsigned char secondary_traps[COS_MAX_CPUS - 1][HART_STACK_SIZE];
+static _Atomic(struct address_space *) secondary_space;
 
 #ifdef COS_BOOT_TEST
 bool riscv_run_trap_tests(void);
 bool sched_target_test(void);
+bool sched_preempt_target_test(uint64_t interval);
+bool sched_wait_target_test(void);
+bool sync_target_test(void);
+bool workqueue_target_test(void);
+bool smp_target_test(struct address_space *space);
 bool physical_target_test(const struct boot_memory *memory, const struct boot_allocator *boot);
 bool sv39_target_test(struct address_space *space, struct address_space *alternate,
                       phys_addr_t uart, phys_addr_t dtb);
@@ -32,13 +58,90 @@ static _Noreturn void boot_stop(void)
     }
 }
 
+static _Noreturn void idle_loop(void)
+{
+    for (;;) {
+        irq_local_save();
+        if (sched_local_ready()) {
+            thread_yield();
+        } else {
+            /* With SIE clear, a locally enabled IPI stays pending across WFI. */
+            __asm__ volatile ("wfi" ::: "memory");
+        }
+        irq_local_restore(true);
+    }
+}
+
+_Noreturn void riscv_virt_secondary(uintptr_t hart_id, uintptr_t index)
+{
+    struct address_space *space = atomic_load_explicit(&secondary_space, memory_order_acquire);
+    riscv_cpu_enter((unsigned int)index);
+    riscv_trap_init();
+    if (!address_space_activate(space) || !sched_attach_cpu(hart_id) || !riscv_timer_init() ||
+        !sched_start_preemption(VIRT_SCHED_INTERVAL)) {
+        boot_stop();
+    }
+    riscv_ipi_enable();
+    riscv_cpu_online();
+    idle_loop();
+}
+
+static bool start_secondaries(struct address_space *space, const struct fdt_harts *harts,
+                              uintptr_t boot_hart)
+{
+    size_t count = 0;
+    bool found_boot = false;
+    for (size_t i = 0; i < harts->count; ++i) {
+        uint64_t hart = harts->ids[i];
+        if (hart == boot_hart) {
+            found_boot = true;
+            continue;
+        }
+        if (hart >= UINTPTR_MAX || count >= COS_MAX_CPUS - 1) {
+            return false;
+        }
+        unsigned int index = (unsigned int)count + 1;
+        secondary_harts[count] = (uintptr_t)hart;
+        secondary_start[count] = (struct secondary_start){
+            (uintptr_t)(secondary_stacks[count] + HART_STACK_SIZE), index,
+        };
+        riscv_cpu_prepare(index, (uintptr_t)hart, secondary_traps[count] + HART_STACK_SIZE);
+        ++count;
+    }
+    if (!found_boot || (count != 0 && !riscv_sbi_smp_available())) {
+        return false;
+    }
+    atomic_store_explicit(&secondary_space, space, memory_order_release);
+    uint64_t start;
+    if (!timer_read(&start)) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!riscv_sbi_hart_start(secondary_harts[i], (uintptr_t)riscv_secondary_entry,
+                                  (uintptr_t)&secondary_start[i])) {
+            return false;
+        }
+    }
+    uint64_t expected = (UINT64_C(1) << (count + 1)) - 1;
+    while (cpu_online_mask() != expected) {
+        uint64_t now;
+        if (!timer_read(&now) || now - start > 100 * VIRT_SCHED_INTERVAL) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Entered from start.S with the single boot stack and supervisor IRQs disabled. */
 _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
 {
     uint32_t sbi_version;
     struct boot_memory memory;
     struct boot_allocator boot = {0};
+    struct fdt_harts harts;
 
+    riscv_cpu_prepare(0, hart_id, __trap_stack_top);
+    riscv_cpu_enter(0);
     riscv_trap_init();
     if (!kernel_main()) {
         boot_stop();
@@ -46,7 +149,7 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
 
     early_console_write_hex("C-OS: hart ID = ", hart_id);
     early_console_write_hex("C-OS: DTB = ", dtb_address);
-    if (!qemu_virt_memory_init(dtb_address, &memory, &boot)) {
+    if (!qemu_virt_memory_init(dtb_address, &memory, &boot, &harts)) {
         early_console_write("BOOT:FAIL physical memory initialization failed\n");
         boot_stop();
     }
@@ -83,6 +186,8 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
         early_console_write("BOOT:FAIL scheduler initialization failed\n");
         boot_stop();
     }
+    riscv_ipi_enable();
+    riscv_cpu_online();
 
 #ifdef COS_BOOT_TEST
     size_t initial_pages = page_free_count();
@@ -108,6 +213,39 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
         boot_stop();
     }
 #endif
+    if (!sched_start_preemption(VIRT_SCHED_INTERVAL)) {
+        early_console_write("BOOT:FAIL scheduler tick initialization failed\n");
+        boot_stop();
+    }
+#ifdef COS_BOOT_TEST
+    if (!sched_preempt_target_test(VIRT_SCHED_INTERVAL) || !early_console_write("SCHED:PREEMPT\n")) {
+        early_console_write("BOOT:FAIL timer preemption self-test failed\n");
+        boot_stop();
+    }
+    if (!sched_wait_target_test() || !early_console_write("SCHED:WAIT\n")) {
+        early_console_write("BOOT:FAIL scheduler wait self-test failed\n");
+        boot_stop();
+    }
+    if (!sync_target_test() || !early_console_write("SCHED:SYNC\n")) {
+        early_console_write("BOOT:FAIL synchronization self-test failed\n");
+        boot_stop();
+    }
+    if (!workqueue_target_test() || !early_console_write("SCHED:WORKQUEUE\n")) {
+        early_console_write("BOOT:FAIL workqueue self-test failed\n");
+        boot_stop();
+    }
+#endif
+    if (!start_secondaries(space, &harts, hart_id)) {
+        early_console_write("BOOT:FAIL secondary hart startup failed\n");
+        boot_stop();
+    }
+    early_console_write_hex("C-OS: online harts = ", harts.count);
+#ifdef COS_BOOT_TEST
+    if (harts.count > 1 && (!smp_target_test(space) || !early_console_write("SMP:PASS\n"))) {
+        early_console_write("BOOT:FAIL SMP self-test failed\n");
+        boot_stop();
+    }
+#endif
     struct memory_stats usage;
     memory_read_stats(&usage);
     early_console_write_hex("C-OS: managed pages = ", usage.managed_pages);
@@ -122,11 +260,7 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
     early_console_write_hex("BOOT:FAIL SBI shutdown returned ", (uintptr_t)riscv_sbi_shutdown());
     boot_stop();
 #else
-    irq_local_restore(true);
-    for (;;) {
-        thread_yield();
-        __asm__ volatile ("wfi");
-    }
+    idle_loop();
 #endif
 }
 

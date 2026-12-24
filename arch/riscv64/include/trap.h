@@ -36,6 +36,7 @@ enum {
     RV_EXCEPTION_LOAD_PAGE_FAULT = 13,
     RV_EXCEPTION_STORE_PAGE_FAULT = 15,
     RV_IRQ_SUPERVISOR_TIMER = 5,
+    RV_IRQ_SUPERVISOR_SOFTWARE = 1,
 };
 
 enum riscv_trap_kind {
@@ -60,13 +61,15 @@ typedef bool (*riscv_exception_handler_t)(const struct riscv_trap_frame *frame,
 
 /*
  * The handler borrows frame for the duration of the call. It may select a
- * resume address, or return false to halt. Runs on the single trap stack with
+ * resume address, or return false to halt. Runs on the local trap stack with
  * local IRQs disabled. No sleeping, nested traps, or registry changes.
  * Register and unregister from normal context with local IRQs disabled.
  */
 void riscv_trap_init(void);
+void riscv_ipi_enable(void);
 bool riscv_exception_register(unsigned int cause, riscv_exception_handler_t handler);
 bool riscv_exception_unregister(unsigned int cause);
-void riscv_trap_dispatch(struct riscv_trap_frame *frame);
+/* Return a frame on the interrupted S-mode thread's stack for rescheduling. */
+struct riscv_trap_frame *riscv_trap_dispatch(struct riscv_trap_frame *frame);
 
 #endif

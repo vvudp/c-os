@@ -1,15 +1,18 @@
 #include <cos/early_console.h>
 #include <cos/irq.h>
 #include <cos/timer.h>
+#include <stdatomic.h>
 #include <trap.h>
+#include <riscv_cpu.h>
 
 extern void riscv_test_breakpoint(void);
 extern void riscv_test_illegal(void);
-extern unsigned int riscv_test_timer_resume(void);
+extern unsigned int riscv_test_timer_resume(uint64_t deadline,
+                                            const _Atomic unsigned int *count,
+                                            unsigned int expected);
 extern char riscv_test_breakpoint_pc[], riscv_test_breakpoint_next[];
 extern char riscv_test_breakpoint_done[];
 extern char riscv_test_illegal_pc[], riscv_test_illegal_next[];
-extern char __trap_stack_top[];
 
 uint64_t riscv_test_saved_sp;
 static unsigned int breakpoint_count;
@@ -17,7 +20,7 @@ static bool illegal_seen;
 
 static bool valid_frame(const struct riscv_trap_frame *frame, uint64_t cause)
 {
-    return (uintptr_t)frame == (uintptr_t)__trap_stack_top - RV_TF_SIZE &&
+    return (uintptr_t)frame == riscv_cpu_trap_top() - RV_TF_SIZE &&
            ((uintptr_t)frame & 15) == 0 && (frame->x[2] & 15) == 0 &&
            frame->scause == cause && frame->x[0] == 0 &&
            (frame->sstatus & (RV_SSTATUS_SIE | RV_SSTATUS_SPIE | RV_SSTATUS_SPP)) ==
@@ -107,7 +110,7 @@ static bool test_irq_registry(void)
 
 struct timer_probe {
     uint64_t seen_at;
-    unsigned int count;
+    _Atomic unsigned int count;
     bool masked;
 };
 
@@ -138,7 +141,7 @@ static bool test_timer(void)
         uint64_t deadline = now + 50000;
         if (!timer_arm(deadline, record_tick, &probe) ||
             timer_arm(deadline, record_tick, &probe) ||
-            riscv_test_timer_resume() != (RV_SSTATUS_SIE | 1) ||
+            riscv_test_timer_resume(deadline, &probe.count, expected) != (RV_SSTATUS_SIE | 1) ||
             probe.count != expected || !probe.masked || probe.seen_at < deadline ||
             timer_cancel()) {
             return false;

@@ -23,7 +23,7 @@ Linux ABI 是可选工作流。在原生隔离和 ABI 基线成熟后提交独�
 
 1. 实现单 hart 内核线程、RV64 上下文切换、协作式 Round-robin 和退出回收。用 QEMU 验证固定轮转序列、寄存器与栈完整性以及重复创建和回收。
 2. 接入定时器抢占，再实现 sleep/wakeup 和 wait queue，并在等待与唤醒交界处验证无丢失唤醒。
-3. 基于等待队列实现 mutex 和 completion，验证等待者交接与完成通知。
+3. 基于等待队列实现 mutex、completion 和单 worker Workqueue，验证等待者交接、完成通知、IRQ 提交、取消与排空停止。
 4. 在 SMP 里程碑引入每 CPU 运行队列同步、迁移和 IPI。
 
 ## v0.1 任务及验收条件

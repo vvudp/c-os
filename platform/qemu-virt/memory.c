@@ -29,7 +29,8 @@ void *qemu_virt_map_ram(phys_addr_t address, size_t bytes)
     return (void *)(uintptr_t)address;
 }
 
-bool qemu_virt_memory_init(uintptr_t dtb, struct boot_memory *memory, struct boot_allocator *boot)
+bool qemu_virt_memory_init(uintptr_t dtb, struct boot_memory *memory, struct boot_allocator *boot,
+                          struct fdt_harts *harts)
 {
     const phys_addr_t kernel_start = (uintptr_t)__kernel_start;
     const phys_addr_t kernel_end = (uintptr_t)__kernel_end;
@@ -49,7 +50,7 @@ bool qemu_virt_memory_init(uintptr_t dtb, struct boot_memory *memory, struct boo
         available = VIRT_DTB_MAX_BYTES;
     }
 
-    if (!fdt_read_memory((const void *)dtb, (size_t)available, memory, &dtb_size) ||
+    if (!fdt_read_boot((const void *)dtb, (size_t)available, memory, &dtb_size, harts) ||
         !in_ram(memory, VIRT_DRAM_BASE, kernel_end - VIRT_DRAM_BASE) ||
         !in_ram(memory, dtb, dtb_size) ||
         !boot_memory_reserve(memory, VIRT_DRAM_BASE, kernel_start - VIRT_DRAM_BASE) ||

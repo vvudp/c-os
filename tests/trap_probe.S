@@ -97,7 +97,10 @@ riscv_test_illegal_next:
     .globl riscv_test_timer_resume
     .type riscv_test_timer_resume, @function
 riscv_test_timer_resume:
-    /* Wait with SIE clear so the timer is pending at the exact enable point. */
+    /* Wait for this deadline before accepting a pending indication from SIP. */
+.Lwait_deadline:
+    rdtime t0
+    bltu t0, a0, .Lwait_deadline
 .Lwait_pending:
     csrr t0, sip
     andi t0, t0, RV_SIE_STIE
@@ -109,6 +112,11 @@ riscv_test_timer_resume:
     .option norvc
     addi a0, a0, 1
     .option pop
+    /* Wait for the callback before masking IRQs again. Pending is not delivery. */
+.Lwait_delivered:
+    lw t0, 0(a1)
+    bltu t0, a2, .Lwait_delivered
+    fence r, rw
     csrr t0, sstatus
     csrci sstatus, RV_SSTATUS_SIE
     andi t0, t0, RV_SSTATUS_SIE

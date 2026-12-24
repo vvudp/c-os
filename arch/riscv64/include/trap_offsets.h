@@ -12,5 +12,6 @@
 #define RV_SSTATUS_SPIE 0x020
 #define RV_SSTATUS_SPP 0x100
 #define RV_SIE_STIE 0x020
+#define RV_SIE_SSIE 0x002
 
 #endif

@@ -23,6 +23,20 @@ _start:
     .size _start, . - _start
 
     .balign 4
+    .globl riscv_secondary_entry
+    .type riscv_secondary_entry, @function
+riscv_secondary_entry:
+    csrci sstatus, 2
+    csrw sie, zero
+    lla t0, .Ltrap_stop
+    csrw stvec, t0
+    fence r, rw
+    ld sp, 0(a1)
+    ld a1, 8(a1)
+    tail riscv_virt_secondary
+    .size riscv_secondary_entry, . - riscv_secondary_entry
+
+    .balign 4
 .Learly_trap:
     /* Fatal direct vector. Start with a fresh boot stack and abandon the old frame. */
     lla t0, .Ltrap_stop

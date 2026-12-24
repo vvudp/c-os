@@ -11,11 +11,12 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=10.0, help="timeout in seconds")
+    parser.add_argument("--cpus", type=int, default=1, choices=range(1, 9), help="QEMU hart count")
     parser.add_argument("--trap-tests", action="store_true", help="require trap test markers")
     parser.add_argument("--memory-tests", action="store_true", help="require the page test marker")
     parser.add_argument("--vm-tests", action="store_true", help="require the Sv39 test marker")
     parser.add_argument("--mm-tests", action="store_true", help="require the memory services marker")
-    parser.add_argument("--sched-tests", action="store_true", help="require the scheduler test marker")
+    parser.add_argument("--sched-tests", action="store_true", help="require the scheduler markers")
     parser.add_argument("--log", type=Path, required=True, help="QEMU output file")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="QEMU command after --")
     options = parser.parse_args()
@@ -40,8 +41,12 @@ def main():
     log = options.log.read_text(encoding="utf-8", errors="replace")
     expected = ["BOOT:ENTRY", "BOOT:PASS"]
     prefixes = ("BOOT:",)
+    if options.cpus > 1:
+        expected.insert(1, "SMP:PASS")
+        prefixes += ("SMP:",)
     if options.sched_tests:
-        expected.insert(1, "SCHED:ROUNDROBIN")
+        expected[1:1] = ["SCHED:ROUNDROBIN", "SCHED:PREEMPT", "SCHED:WAIT",
+                         "SCHED:SYNC", "SCHED:WORKQUEUE"]
         prefixes += ("SCHED:",)
     if options.trap_tests:
         expected[1:1] = ["TRAP:ILLEGAL", "TRAP:BREAKPOINT", "TRAP:TIMER"]

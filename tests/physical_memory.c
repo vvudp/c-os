@@ -59,6 +59,9 @@ static void test_fdt(const char *path, struct boot_memory *memory)
 
     size_t parsed_size;
     assert(fdt_read_memory(data, size, memory, &parsed_size) && parsed_size == size);
+    struct fdt_harts harts;
+    assert(fdt_read_boot(data, size, memory, &parsed_size, &harts));
+    assert(harts.count == 2 && harts.ids[0] == 1 && harts.ids[1] == UINT64_C(0x100000003));
     assert(memory->ram_count == 2 && memory->ram[0].start == UINT64_C(0x80000003));
     assert(memory->ram[0].end == UINT64_C(0x80010000));
     assert(memory->ram[1].start == UINT64_C(0x100002000));

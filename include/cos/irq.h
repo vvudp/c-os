@@ -15,8 +15,9 @@ bool irq_local_save(void);
 void irq_local_restore(bool enabled);
 
 /*
- * Single-hart registry. The caller owns context until unregister completes.
- * Register before enabling the source. Mask it before unregistering.
+ * Per-CPU registry. Register on the CPU that receives the source before
+ * enabling it. Mask the source on that CPU before unregistering. The caller
+ * owns context until unregister completes.
  * Dispatch runs with IRQs disabled. A handler must not sleep, enable local
  * IRQs, or modify the registry.
  */
