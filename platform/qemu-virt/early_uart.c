@@ -2,115 +2,141 @@
 #include "console.h"
 
 #include <cos/early_console.h>
-#include <cos/spinlock.h>
+#include <cos/uart16550.h>
 #include <uapi/cos/syscall.h>
 
-#include <stdint.h>
+static struct uart16550_port port;
+static struct device *uart_device;
+static struct bus platform_bus = {.name = "qemu-virt", .match = device_match_compatible};
+static struct device_class serial_class = {.name = "serial"};
+static struct driver console_driver = {
+    .name = "uart16550", .compatible = "ns16550a", .bus = &platform_bus,
+    .probe = uart16550_probe, .remove = uart16550_remove,
+};
 
-#define UART_TX 0U
-#define UART_RX 0U
-#define UART_LSR 5U
-#define UART_LSR_TX_READY (1U << 5)
-#define UART_LSR_RX_READY (1U << 0)
-#define UART_POLL_LIMIT 100000U
-
-static struct spinlock uart_lock;
-
-/* The QEMU virt UART has byte-wide registers and is initialized by OpenSBI. */
-uint8_t qemu_virt_uart_status(const volatile void *base)
+bool qemu_virt_console_start(void)
 {
-    uint8_t value = *((const volatile uint8_t *)base + UART_LSR);
-
-    __asm__ volatile ("fence i, o" ::: "memory");
-    return value;
-}
-
-static void uart_write(unsigned int reg, uint8_t value)
-{
-    *(volatile uint8_t *)(VIRT_UART_BASE + reg) = value;
-    __asm__ volatile ("fence o, i" ::: "memory");
-}
-
-static uint8_t uart_read(unsigned int reg)
-{
-    uint8_t value = *(const volatile uint8_t *)(VIRT_UART_BASE + reg);
-    __asm__ volatile ("fence i, i" ::: "memory");
-    return value;
-}
-
-static bool uart_putc(uint8_t value)
-{
-    for (unsigned int attempt = 0; attempt < UART_POLL_LIMIT; ++attempt) {
-        if (qemu_virt_uart_status((const volatile void *)VIRT_UART_BASE) & UART_LSR_TX_READY) {
-            uart_write(UART_TX, value);
+    static const struct resource registers = {
+        .type = RESOURCE_MMIO, .start = VIRT_UART_BASE, .length = 8,
+    };
+    const struct device_spec spec = {
+        .name = "uart0", .compatible = "ns16550a", .bus = &platform_bus, .class = &serial_class,
+        .resources = &registers, .resource_count = 1, .platform_data = &port,
+    };
+    if (bus_register(&platform_bus) != DEVICE_OK) {
+        return false;
+    }
+    if (device_class_register(&serial_class) != DEVICE_OK) {
+        bus_unregister(&platform_bus);
+        return false;
+    }
+    if (driver_register(&console_driver) != DEVICE_OK) {
+        device_class_unregister(&serial_class);
+        bus_unregister(&platform_bus);
+        return false;
+    }
+    if (device_register(&spec, &uart_device) == DEVICE_OK) {
+        bool enabled = spin_lock_irqsave(&port.lock);
+        bool bound = port.base != NULL;
+        spin_unlock_irqrestore(&port.lock, enabled);
+        if (bound) {
             return true;
         }
     }
-
+    qemu_virt_console_stop();
     return false;
+}
+
+void qemu_virt_console_stop(void)
+{
+    if (uart_device != NULL) {
+        device_unregister(uart_device);
+        device_put(uart_device);
+        uart_device = NULL;
+    }
+    driver_unregister(&console_driver);
+    device_class_unregister(&serial_class);
+    bus_unregister(&platform_bus);
+    tty_reset(&qemu_console_tty);
 }
 
 bool early_console_write(const char *message)
 {
-    bool enabled = spin_lock_irqsave(&uart_lock);
+    volatile void *base = (volatile void *)VIRT_UART_BASE;
+    bool enabled = spin_lock_irqsave(&port.lock);
     bool success = true;
     for (; *message != '\0'; ++message) {
-        if ((*message == '\n' && !uart_putc('\r')) || !uart_putc((uint8_t)*message)) {
+        if ((*message == '\n' && !uart16550_putc(base, '\r')) ||
+            !uart16550_putc(base, (uint8_t)*message)) {
             success = false;
             break;
         }
     }
-    spin_unlock_irqrestore(&uart_lock, enabled);
+    spin_unlock_irqrestore(&port.lock, enabled);
     return success;
+}
+
+static size_t write_bytes(volatile void *base, const void *buffer, size_t length)
+{
+    const uint8_t *bytes = buffer;
+    size_t written = 0;
+    while (written < length && uart16550_putc(base, bytes[written])) {
+        ++written;
+    }
+    return written;
 }
 
 size_t early_console_write_bytes(const void *buffer, size_t length)
 {
-    const uint8_t *bytes = buffer;
-    bool enabled = spin_lock_irqsave(&uart_lock);
-    size_t written = 0;
-    while (written < length && uart_putc(bytes[written])) {
-        ++written;
-    }
-    spin_unlock_irqrestore(&uart_lock, enabled);
+    bool enabled = spin_lock_irqsave(&port.lock);
+    size_t written = write_bytes((volatile void *)VIRT_UART_BASE, buffer, length);
+    spin_unlock_irqrestore(&port.lock, enabled);
     return written;
 }
 
-static int64_t console_read(void *context, size_t *offset, void *buffer, size_t length)
+static int64_t console_receive(void *context, void *buffer, size_t length)
 {
-    (void)context;
-    (void)offset;
+    struct uart16550_port *uart = context;
     uint8_t *out = buffer;
-    bool enabled = spin_lock_irqsave(&uart_lock);
-    size_t count = 0;
-    while (count < length &&
-           (qemu_virt_uart_status((const volatile void *)VIRT_UART_BASE) & UART_LSR_RX_READY) != 0) {
-        out[count++] = uart_read(UART_RX);
+    bool enabled = spin_lock_irqsave(&uart->lock);
+    const volatile void *base = uart->base;
+    if (base == NULL) {
+        spin_unlock_irqrestore(&uart->lock, enabled);
+        return -COS_EIO;
     }
-    spin_unlock_irqrestore(&uart_lock, enabled);
+    size_t count = 0;
+    while (count < length && (uart16550_status(base) & UART16550_LSR_RX_READY) != 0) {
+        out[count++] = uart16550_getc(base);
+    }
+    spin_unlock_irqrestore(&uart->lock, enabled);
     return count != 0 ? (int64_t)count : -COS_EAGAIN;
 }
 
-static int64_t console_write(void *context, size_t *offset, const void *buffer, size_t length,
-                             unsigned int flags)
+static int64_t console_transmit(void *context, const void *buffer, size_t length)
 {
-    (void)context;
-    (void)offset;
-    (void)flags;
-    size_t written = early_console_write_bytes(buffer, length);
+    struct uart16550_port *uart = context;
+    bool enabled = spin_lock_irqsave(&uart->lock);
+    size_t written = uart->base != NULL ? write_bytes(uart->base, buffer, length) : 0;
+    spin_unlock_irqrestore(&uart->lock, enabled);
     return written != 0 ? (int64_t)written : -COS_EIO;
 }
 
-static uint16_t console_poll(void *context)
+static uint16_t console_status(void *context)
 {
-    (void)context;
-    bool enabled = spin_lock_irqsave(&uart_lock);
-    uint8_t status = qemu_virt_uart_status((const volatile void *)VIRT_UART_BASE);
-    spin_unlock_irqrestore(&uart_lock, enabled);
-    return ((status & UART_LSR_RX_READY) != 0 ? COS_POLLIN : 0) |
-           ((status & UART_LSR_TX_READY) != 0 ? COS_POLLOUT : 0);
+    struct uart16550_port *uart = context;
+    bool enabled = spin_lock_irqsave(&uart->lock);
+    if (uart->base == NULL) {
+        spin_unlock_irqrestore(&uart->lock, enabled);
+        return COS_POLLHUP;
+    }
+    uint8_t status = uart16550_status(uart->base);
+    spin_unlock_irqrestore(&uart->lock, enabled);
+    return ((status & UART16550_LSR_RX_READY) != 0 ? COS_POLLIN : 0) |
+           ((status & UART16550_LSR_TX_READY) != 0 ? COS_POLLOUT : 0);
 }
 
-const struct file_ops qemu_console_ops = {
-    .read = console_read, .write = console_write, .poll = console_poll,
+static const struct tty_transport uart_transport = {
+    .receive = console_receive, .transmit = console_transmit, .status = console_status,
 };
+
+struct tty qemu_console_tty = {.transport = &uart_transport, .context = &port};

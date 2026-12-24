@@ -10,6 +10,5 @@
 #define VIRT_TIMER_HZ UINT64_C(10000000)
 #define VIRT_SCHED_INTERVAL (VIRT_TIMER_HZ / 100)
 
-uint8_t qemu_virt_uart_status(const volatile void *base);
 
 #endif

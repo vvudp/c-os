@@ -30,38 +30,101 @@ def exercise(process, log, timeout):
             del pending[:end]
             return message
 
-        boot = until(b"cos$ ")
+        cwd = b"/"
+
+        def prompt():
+            label = cwd if len(cwd) <= 32 else b"..." + cwd[-29:]
+            return b"cos:" + label + b"$ "
+
+        def send(data):
+            process.stdin.write(data)
+            process.stdin.flush()
+
+        def expect(data, line=None, next_cwd=None):
+            nonlocal cwd
+            send(data)
+            if next_cwd is not None:
+                cwd = next_cwd
+            output = until(prompt())
+            lines = output.splitlines()
+            if line is not None and line not in lines:
+                raise RuntimeError(f"{data!r} did not produce {line!r}: {lines[-5:]!r}")
+            return output
+
+        boot = until(prompt())
         if b"C-OS: userspace is running" not in boot or b"BOOT:PASS" not in boot:
             raise RuntimeError("init did not complete before the shell prompt")
+        expect(b"cd -\r", b"cd: no previous directory")
         commands = [
-            (b"mkdir /tmp/smoke", None),
-            (b"write /tmp/smoke/file vfs-shell-roundtrip", None),
-            (b"ls /tmp/smoke", b"file"),
-            (b"cat /tmp/smoke/file", b"vfs-shell-roundtrip"),
-            (b"cd /tmp/smoke", None),
-            (b"pwd", b"/tmp/smoke"),
-            (b"cd file", b"command failed"),
-            (b"pwd", b"/tmp/smoke"),
-            (b"cat file", b"vfs-shell-roundtrip"),
-            (b"/bin/echo external-exec", b"external-exec"),
-            (b"missing-program", b"command failed"),
-            (b"touch empty", None),
-            (b"rm empty", None),
-            (b"cd ..", None),
-            (b"pwd", b"/tmp"),
-            (b"rmdir /tmp/smoke", b"command failed"),
-            (b"rm /tmp/smoke/file", None),
-            (b"rmdir /tmp/smoke", None),
-            (b"cat /tmp/smoke/file", b"command failed"),
+            (b"mkdir /tmp/smoke", None, None),
+            (b"write /tmp/smoke/file vfs-shell-roundtrip", None, None),
+            (b"ls /tmp/smoke", b"file", None),
+            (b"cat /tmp/smoke/file", b"vfs-shell-roundtrip", None),
+            (b"cd /tmp/smoke", None, b"/tmp/smoke"),
+            (b"pwd", b"/tmp/smoke", None),
+            (b"cd file", b"cd: not a directory", None),
+            (b"pwd", b"/tmp/smoke", None),
+            (b"cd -", b"/", b"/"),
+            (b"cd -", b"/tmp/smoke", b"/tmp/smoke"),
+            (b"cat file", b"vfs-shell-roundtrip", None),
+            (b"/bin/echo external-exec", b"external-exec", None),
+            (b"missing-program", b"missing-program: cannot execute program", None),
+            (b"touch empty", None, None),
+            (b"rm empty", None, None),
+            (b"cd ..", None, b"/tmp"),
+            (b"pwd", b"/tmp", None),
+            (b"rmdir /tmp/smoke", b"rmdir: directory not empty", None),
+            (b"rm /tmp/smoke/file", None, None),
+            (b"rmdir /tmp/smoke", None, None),
+            (b"cat /tmp/smoke/file", b"cat: no such file or directory", None),
         ]
-        for command, expected in commands:
-            process.stdin.write(command + b"\r")
-            process.stdin.flush()
-            output = until(b"cos$ ").splitlines()
-            if expected is not None and expected not in output:
-                raise RuntimeError(f"{command!r} did not produce {expected!r}")
-            if expected != b"command failed" and b"command failed" in output:
+        for command, expected, next_cwd in commands:
+            output = expect(command + b"\r", expected, next_cwd)
+            if expected is None and any(line.startswith(command.split()[0] + b": ")
+                                        for line in output.splitlines()):
                 raise RuntimeError(f"{command!r} failed")
+
+        long_name = b"terminal-workspace-" + b"x" * 35
+        long_path = b"/tmp/" + long_name
+        expect(b"mkdir " + long_name + b"\r")
+        expect(b"cd " + long_name + b"\r", next_cwd=long_path)
+        expect(b"pwd\r", long_path)
+        expect(b"echo " + b"y" * 60 + b"\x01\x05\r", b"y" * 60)
+        expect(b"cd -\r", b"/tmp", b"/tmp")
+        expect(b"rmdir " + long_name + b"\r")
+        if b"\x1b[2J\x1b[H" not in expect(b"clear\r"):
+            raise RuntimeError("clear did not clear the screen")
+
+        expect(b"echo ait\x1b[D\x1b[Dw\r", b"awit")
+        expect(b"echo Xdelete\x01\x1b[1;5C\x1b[3~\r", b"delete")
+        expect(b"echo throw\x17keep\r", b"keep")
+        expect(b"discard\x15echo cleared\r\n", b"cleared")
+        expect(b"echo kept suffix\x1b[1;5D\x0b\r", b"kept ")
+        send(b"touch /tmp/cancelled\x03")
+        if b"^C\r\n" not in until(prompt()):
+            raise RuntimeError("Ctrl+C did not cancel the line")
+        expect(b"cat /tmp/cancelled\r", b"cat: no such file or directory")
+
+        expect(b"echo recalled\r", b"recalled")
+        expect(b"\x1b[A\r", b"recalled")
+        expect(b"echo draft\x10\x0e\r", b"draft")
+        send(b"history\r")
+        history_lines = until(prompt()).splitlines()
+        recalled = [line for line in history_lines if line.endswith(b"  echo recalled")]
+        if len(recalled) != 1 or not recalled[0].split()[0].isdigit():
+            raise RuntimeError("history did not show a single numbered entry for the repeated command")
+        expect(b"man history\r", b"HISTORY(1) - show commands from this shell session")
+        expect(b"man tty\r", b"TTY(4) - serial terminal")
+        expect(b"man --list\r", b"history")
+        expect(b"man missing-page\r", b"No manual page for the requested topic.")
+        expect(b"ls /dev\r", b"ttyS0")
+
+        send(b"echo redraw\x0c")
+        if b"\x1b[2J\x1b[H" not in until(prompt()):
+            raise RuntimeError("Ctrl+L did not clear the screen")
+        expect(b"\r", b"redraw")
+        send(b"\x04")
+        until(b"\r\n")
 
 
 def main():
@@ -90,7 +153,7 @@ def main():
                 process.kill()
                 process.wait()
 
-    print(f"Shell passed (serial commands, file contents and errors). Log: {args.log}")
+    print(f"Shell passed (serial commands, file contents, editing, history and manuals). Log: {args.log}")
     return 0
 
 

@@ -583,78 +583,145 @@ struct address_space *process_space(struct user_thread *thread)
     return &thread->process->image->space;
 }
 
+static enum syscall_action exit_user(struct user_thread *thread, uint64_t status, bool group)
+{
+    if (status > UINT8_MAX) {
+        return syscall_reply(thread, -COS_EINVAL);
+    }
+    struct user_process *process = thread->process;
+    thread->status = (uint8_t)status;
+    if (group || thread == &process->leader) {
+        stop_group(process, thread->status, 0, false, 0);
+    }
+    return SYSCALL_EXIT;
+}
+
+static enum syscall_action sys_exit(struct user_thread *thread, const uint64_t args[6])
+{
+    return exit_user(thread, args[0], true);
+}
+
+static enum syscall_action sys_thread_exit(struct user_thread *thread, const uint64_t args[6])
+{
+    return exit_user(thread, args[0], false);
+}
+
+static enum syscall_action sys_getpid(struct user_thread *thread, const uint64_t args[6])
+{
+    (void)args;
+    return syscall_reply(thread, thread->process->result.pid);
+}
+
+static enum syscall_action sys_gettid(struct user_thread *thread, const uint64_t args[6])
+{
+    (void)args;
+    return syscall_reply(thread, thread->tid);
+}
+
+static enum syscall_action sys_fork(struct user_thread *thread, const uint64_t args[6])
+{
+    (void)args;
+    return syscall_reply(thread, fork_process(thread));
+}
+
+static enum syscall_action sys_waitpid(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, wait_child(thread, args));
+}
+
+static enum syscall_action sys_mmap(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, process_mmap(thread->process, args));
+}
+
+static enum syscall_action sys_munmap(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, process_munmap(thread->process, args[0], args[1]));
+}
+
+static enum syscall_action sys_kill(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, send_signal(thread->process, args[0], args[1]));
+}
+
+static enum syscall_action sys_sigaction(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, set_signal(thread->process, args));
+}
+
+static enum syscall_action sys_thread_create(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, create_user_thread(thread->process, args));
+}
+
+static enum syscall_action sys_thread_join(struct user_thread *thread, const uint64_t args[6])
+{
+    return syscall_reply(thread, join_thread(thread, args[0], args[1]));
+}
+
+static enum syscall_action sys_yield(struct user_thread *thread, const uint64_t args[6])
+{
+    (void)args;
+    thread->context.x[10] = 0;
+    return SYSCALL_YIELD;
+}
+
+static enum syscall_action sys_execve(struct user_thread *thread, const uint64_t args[6])
+{
+    int64_t result = exec_process(thread, args);
+    return result == 0 ? SYSCALL_RETURN : syscall_reply(thread, result);
+}
+
+static enum syscall_action sys_sigreturn(struct user_thread *thread, const uint64_t args[6])
+{
+    (void)args;
+    if (!thread->in_signal) {
+        return syscall_reply(thread, -COS_EINVAL);
+    }
+    thread->in_signal = false;
+    thread->context = thread->signal_context;
+    return SYSCALL_RETURN;
+}
+
+static const syscall_handler syscall_table[] = {
+    [COS_SYS_WRITE] = sys_write,
+    [COS_SYS_EXIT] = sys_exit,
+    [COS_SYS_GETPID] = sys_getpid,
+    [COS_SYS_YIELD] = sys_yield,
+    [COS_SYS_OPEN] = sys_open,
+    [COS_SYS_READ] = sys_read,
+    [COS_SYS_CLOSE] = sys_close,
+    [COS_SYS_MKDIR] = sys_mkdir,
+    [COS_SYS_UNLINK] = sys_unlink,
+    [COS_SYS_RMDIR] = sys_rmdir,
+    [COS_SYS_READDIR] = sys_readdir,
+    [COS_SYS_PIPE] = sys_pipe,
+    [COS_SYS_POLL] = sys_poll,
+    [COS_SYS_FORK] = sys_fork,
+    [COS_SYS_EXECVE] = sys_execve,
+    [COS_SYS_WAITPID] = sys_waitpid,
+    [COS_SYS_MMAP] = sys_mmap,
+    [COS_SYS_MUNMAP] = sys_munmap,
+    [COS_SYS_KILL] = sys_kill,
+    [COS_SYS_SIGACTION] = sys_sigaction,
+    [COS_SYS_SIGRETURN] = sys_sigreturn,
+    [COS_SYS_THREAD_CREATE] = sys_thread_create,
+    [COS_SYS_THREAD_EXIT] = sys_thread_exit,
+    [COS_SYS_THREAD_JOIN] = sys_thread_join,
+    [COS_SYS_CHDIR] = sys_chdir,
+    [COS_SYS_GETCWD] = sys_getcwd,
+    [COS_SYS_GETTID] = sys_gettid,
+};
+
 enum syscall_action process_syscall(struct user_thread *thread)
 {
-    struct user_process *process = thread->process;
-    struct user_context *context = &thread->context;
-    const uint64_t *args = &context->x[10];
+    const struct user_context *context = &thread->context;
     uint64_t number = context->x[17];
-    int64_t value;
-    switch (number) {
-    case COS_SYS_EXIT:
-    case COS_SYS_THREAD_EXIT:
-        if (args[0] <= UINT8_MAX) {
-            thread->status = (uint8_t)args[0];
-            if (number == COS_SYS_EXIT || thread == &process->leader) {
-                stop_group(process, thread->status, 0, false, 0);
-            }
-            return SYSCALL_EXIT;
-        }
-        value = -COS_EINVAL;
-        break;
-    case COS_SYS_GETPID:
-        value = process->result.pid;
-        break;
-    case COS_SYS_GETTID:
-        value = thread->tid;
-        break;
-    case COS_SYS_YIELD:
-        context->x[10] = 0;
-        return SYSCALL_YIELD;
-    case COS_SYS_FORK:
-        value = fork_process(thread);
-        break;
-    case COS_SYS_EXECVE:
-        value = exec_process(thread, args);
-        if (value == 0) {
-            return SYSCALL_RETURN;
-        }
-        break;
-    case COS_SYS_WAITPID:
-        value = wait_child(thread, args);
-        break;
-    case COS_SYS_MMAP:
-        value = process_mmap(process, args);
-        break;
-    case COS_SYS_MUNMAP:
-        value = process_munmap(process, args[0], args[1]);
-        break;
-    case COS_SYS_KILL:
-        value = send_signal(process, args[0], args[1]);
-        break;
-    case COS_SYS_SIGACTION:
-        value = set_signal(process, args);
-        break;
-    case COS_SYS_SIGRETURN:
-        if (thread->in_signal) {
-            thread->in_signal = false;
-            thread->context = thread->signal_context;
-            return SYSCALL_RETURN;
-        }
-        value = -COS_EINVAL;
-        break;
-    case COS_SYS_THREAD_CREATE:
-        value = create_user_thread(process, args);
-        break;
-    case COS_SYS_THREAD_JOIN:
-        value = join_thread(thread, args[0], args[1]);
-        break;
-    default:
-        value = process_file_syscall(thread, number, args);
-        break;
+    if (number >= sizeof(syscall_table) / sizeof(syscall_table[0]) ||
+        syscall_table[number] == NULL) {
+        return syscall_reply(thread, -COS_ENOSYS);
     }
-    context->x[10] = (uint64_t)value;
-    return SYSCALL_RETURN;
+    return syscall_table[number](thread, &context->x[10]);
 }
 
 bool process_fault(struct user_thread *thread, uint64_t cause, uint64_t address, bool store)

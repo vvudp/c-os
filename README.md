@@ -15,7 +15,7 @@ make debug
 ```
 
 - `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库目录即可使用该数据库。
-- `make run` 启动普通镜像，执行内置的 `build/user/init.elf`，随后显示 `cos$ ` 用户态 shell。可用 `cd`、`pwd`、`/bin/echo hello` 和 `help` 验证工作目录与外部程序。用 Ctrl-C 结束 QEMU。原生 RV64 syscall 约定见 [ABI 文档](docs/ABI.md)。
+- `make run` 启动普通镜像，执行内置的 `build/user/init.elf`，随后进入用户态 Shell，提示符会显示当前目录，例如 `cos:/tmp$ `。可以试用 `cd -`、`pwd`、`clear`、`history` 和 `man shell`。用 Ctrl-C 结束 QEMU。原生 RV64 syscall 约定见 [ABI 文档](docs/ABI.md)。
 - `make test` 运行主机 FDT、物理页、内核堆、Sv39、MMIO、内存例程、IRQ 和定时器测试。QEMU 回归覆盖真实 MMIO、保护页、页权限、异常和定时中断。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。普通镜像的串口 shell 测试记录在 `build/shell.log`。
 - `make test-smp` 运行四 hart 启动回归，覆盖跨核唤醒、迁移与远端 TLB 失效。可用 `QEMU_CPUS` 指定 `make run` 或 `make test` 的 hart 数。
 - `make debug` 暂停 CPU 并监听本机 TCP 1234。另开终端运行 `gdb build/kernel.elf`，执行 `target remote 127.0.0.1:1234`、`hbreak *_start` 和 `continue`。 [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)

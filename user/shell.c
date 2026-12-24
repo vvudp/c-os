@@ -1,52 +1,68 @@
+#include "line_edit.h"
+
 #include <coslib.h>
 #include <cos/syscall.h>
 #include <stdbool.h>
 
+/* Leave at least 40 columns for editing on an 80-column terminal. */
+#define PROMPT_PATH_COLUMNS 32U
+#define PROMPT_CAPACITY (sizeof("cos:$ ") + PROMPT_PATH_COLUMNS)
+
+static char previous_directory[COS_PATH_MAX];
+
+static void make_prompt(char prompt[PROMPT_CAPACITY])
+{
+    char path[COS_PATH_MAX];
+    const char *directory = getcwd(path, sizeof(path));
+    if (directory == NULL) {
+        directory = "?";
+    }
+    size_t length = strlen(directory);
+    size_t at = 4;
+    if (length > PROMPT_PATH_COLUMNS) {
+        prompt[at++] = '.';
+        prompt[at++] = '.';
+        prompt[at++] = '.';
+        directory += length - (PROMPT_PATH_COLUMNS - 3);
+    }
+    prompt[0] = 'c';
+    prompt[1] = 'o';
+    prompt[2] = 's';
+    prompt[3] = ':';
+    while (*directory != '\0') {
+        unsigned char byte = (unsigned char)*directory++;
+        prompt[at++] = byte >= ' ' && byte <= '~' ? (char)byte : '?';
+    }
+    prompt[at++] = '$';
+    prompt[at++] = ' ';
+    prompt[at] = '\0';
+}
+
+static const char *error_message(int error)
+{
+    switch (error) {
+    case COS_ENOENT: return "no such file or directory";
+    case COS_ENOTDIR: return "not a directory";
+    case COS_EISDIR: return "is a directory";
+    case COS_EEXIST: return "already exists";
+    case COS_ENOTEMPTY: return "directory not empty";
+    case COS_ENAMETOOLONG: return "path too long";
+    case COS_ERANGE: return "result too large";
+    case COS_EINVAL: return "invalid argument";
+    case COS_EROFS: return "read-only file system";
+    case COS_ENOSPC: return "no space left";
+    case COS_ENOMEM: return "out of memory";
+    case COS_EBUSY: return "resource busy";
+    case COS_E2BIG: return "too many arguments";
+    case COS_ENOEXEC: return "cannot execute program";
+    case COS_EIO: return "I/O error";
+    default: return "command failed";
+    }
+}
+
 static void print(const char *text)
 {
     write(1, text, strlen(text));
-}
-
-static bool read_line(char line[COS_PATH_MAX])
-{
-    size_t used = 0;
-    bool overflow = false;
-    struct cos_pollfd input = {.fd = 0, .events = COS_POLLIN};
-    for (;;) {
-        if (poll(&input, 1, -1) < 0 || (input.revents & (COS_POLLERR | COS_POLLNVAL)) != 0) {
-            return false;
-        }
-        char c;
-        long count = read(0, &c, 1);
-        if (count < 0 && errno == COS_EAGAIN) {
-            continue;
-        }
-        if (count <= 0) {
-            return false;
-        }
-        if (c == '\r' || c == '\n') {
-            print("\r\n");
-            if (overflow) {
-                puts("line too long");
-                used = 0;
-            }
-            line[used] = '\0';
-            return true;
-        }
-        if (c == '\b' || c == 127) {
-            if (used != 0) {
-                --used;
-                print("\b \b");
-            }
-        } else if (c >= ' ' && c <= '~') {
-            if (used < COS_PATH_MAX - 1) {
-                line[used++] = c;
-                write(1, &c, 1);
-            } else {
-                overflow = true;
-            }
-        }
-    }
 }
 
 static int list(const char *path)
@@ -113,6 +129,7 @@ static int external(const char *command, char *argument)
     unsigned int count = 1;
     while (*argument != 0) {
         if (count == 16) {
+            errno = COS_E2BIG;
             return -1;
         }
         argv[count++] = argument;
@@ -128,6 +145,7 @@ static int external(const char *command, char *argument)
     }
     if (!has_slash) {
         if (length >= sizeof(path) - 5) {
+            errno = COS_ENAMETOOLONG;
             return -1;
         }
         for (size_t i = 0; i <= length; ++i) {
@@ -148,7 +166,37 @@ static int external(const char *command, char *argument)
     do {
         waited = waitpid(pid, &status, 0);
     } while (waited < 0 && errno == COS_EINTR);
-    return waited == pid && status == 0 ? 0 : -1;
+    if (waited != pid) {
+        return -1;
+    }
+    errno = COS_WIFEXITED(status) && COS_WEXITSTATUS(status) == 127 ? COS_ENOEXEC : 0;
+    return status == 0 ? 0 : -1;
+}
+
+static int change_directory(const char *argument)
+{
+    bool back = strcmp(argument, "-") == 0;
+    if (back && previous_directory[0] == '\0') {
+        puts("cd: no previous directory");
+        return 0;
+    }
+    const char *destination = back ? previous_directory : (*argument != '\0' ? argument : "/");
+    char old[COS_PATH_MAX] = {0};
+    bool have_old = getcwd(old, sizeof(old)) != NULL;
+    if (chdir(destination) < 0) {
+        return -1;
+    }
+    if (back) {
+        puts(destination);
+    }
+    size_t i = 0;
+    if (have_old) {
+        for (; old[i] != '\0'; ++i) {
+            previous_directory[i] = old[i];
+        }
+    }
+    previous_directory[i] = '\0';
+    return 0;
 }
 
 static int execute(const char *command, char *argument)
@@ -175,7 +223,7 @@ static int execute(const char *command, char *argument)
         return puts(argument);
     }
     if (strcmp(command, "cd") == 0) {
-        return chdir(*argument != 0 ? argument : "/");
+        return change_directory(argument);
     }
     if (strcmp(command, "pwd") == 0) {
         char path[COS_PATH_MAX];
@@ -185,8 +233,15 @@ static int execute(const char *command, char *argument)
         int fd = open(argument, COS_O_CREAT | COS_O_WRONLY);
         return fd < 0 ? -1 : close(fd);
     }
+    if (strcmp(command, "history") == 0) {
+        return history_show();
+    }
+    if (strcmp(command, "clear") == 0) {
+        print("\033[2J\033[H");
+        return 0;
+    }
     if (strcmp(command, "help") == 0) {
-        return puts("help ls cd pwd cat write touch mkdir rm rmdir echo exit. External programs are in /bin.");
+        return puts("help ls cd pwd cat write touch mkdir rm rmdir echo history clear exit. Try man shell.");
     }
     return external(command, argument);
 }
@@ -195,20 +250,28 @@ int main(void)
 {
     char line[COS_PATH_MAX];
     for (;;) {
-        print("cos$ ");
-        if (!read_line(line)) {
+        char prompt[PROMPT_CAPACITY];
+        make_prompt(prompt);
+        if (!line_read(prompt, line)) {
             return 0;
         }
         char *command = line;
         while (*command == ' ') {
             ++command;
         }
+        history_add(command);
         char *argument = split(command);
         if (strcmp(command, "exit") == 0) {
             return 0;
         }
-        if (*command != '\0' && execute(command, argument) < 0) {
-            puts("command failed");
+        if (*command != '\0') {
+            errno = 0;
+            if (execute(command, argument) < 0) {
+                const char *message = error_message(errno);
+                print(command);
+                print(": ");
+                puts(message);
+            }
         }
     }
 }

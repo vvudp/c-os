@@ -8,5 +8,5 @@
 | 0002 | [RV64 固件交接和平台发现](0002-rv64-boot.md) | 提议 |
 | 0003 | [地址、物理页和页表所有权](0003-memory-boundaries.md) | 提议 |
 | 0004 | [原生 ABI、POSIX 和 Linux 兼容边界](0004-abi-boundaries.md) | 提议 |
-| 0005 | [设备资源及生命周期](0005-device-lifetime.md) | 提议 |
+| 0005 | [设备资源及生命周期](0005-device-lifetime.md) | 同步路径已实现 |
 | 0006 | [单 hart 启动与并发基础](0006-concurrency.md) | 提议 |

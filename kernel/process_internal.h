@@ -95,6 +95,30 @@ int64_t process_munmap(struct user_process *process, uint64_t address, uint64_t 
 
 bool process_interrupted(struct user_thread *thread);
 struct file *process_cwd_get(struct user_process *process);
-int64_t process_file_syscall(struct user_thread *thread, uint64_t number, const uint64_t args[6]);
+/* Handlers borrow the current user thread and its saved argument registers
+ * for this call. Return or yield resumes the saved context. A handler that
+ * replaces that context must leave its return register intact.
+ */
+typedef enum syscall_action (*syscall_handler)(struct user_thread *thread,
+                                               const uint64_t args[6]);
+
+static inline enum syscall_action syscall_reply(struct user_thread *thread, int64_t value)
+{
+    thread->context.x[10] = (uint64_t)value;
+    return SYSCALL_RETURN;
+}
+
+enum syscall_action sys_write(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_open(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_read(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_close(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_mkdir(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_unlink(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_rmdir(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_readdir(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_pipe(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_poll(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_chdir(struct user_thread *thread, const uint64_t args[6]);
+enum syscall_action sys_getcwd(struct user_thread *thread, const uint64_t args[6]);
 
 #endif

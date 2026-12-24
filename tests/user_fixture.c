@@ -37,7 +37,11 @@ static int normal(void)
     long pid = cos_syscall3(COS_SYS_GETPID, 0, 0, 0);
     if (pid <= 0 || cos_syscall3(COS_SYS_WRITE, 1, (uintptr_t)&crossing[4094], 4) != 4 ||
         cos_syscall3(COS_SYS_YIELD, 0, 0, 0) != 0 ||
-        cos_syscall3(COS_SYS_GETPID, 0, 0, 0) != pid || cos_syscall3(999, 0, 0, 0) != -COS_ENOSYS) {
+        cos_syscall3(COS_SYS_GETPID, 0, 0, 0) != pid ||
+        cos_syscall3(0, 0, 0, 0) != -COS_ENOSYS ||
+        cos_syscall3(999, 0, 0, 0) != -COS_ENOSYS ||
+        cos_syscall3(-1, 0, 0, 0) != -COS_ENOSYS ||
+        cos_syscall3((1L << 32) | COS_SYS_GETPID, 0, 0, 0) != -COS_ENOSYS) {
         return 91;
     }
     return 17;

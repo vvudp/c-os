@@ -30,10 +30,12 @@ USER_LD := user/rv64/user.ld
 USER_INIT := $(BUILD)/user/init-blob.o
 USER_SHELL := $(BUILD)/user/shell-blob.o
 USER_ECHO := $(BUILD)/user/echo-blob.o
+USER_MAN := $(BUILD)/user/man-blob.o
 USER_FIXTURE := $(BUILD)/user/fixture-blob.o
 
-SOURCES_C := arch/riscv64/context.c arch/riscv64/cpu.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
+SOURCES_C := arch/riscv64/context.c arch/riscv64/cpu.c arch/riscv64/mmio.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
              arch/riscv64/timer.c arch/riscv64/trap.c arch/riscv64/user.c \
+             drivers/core.c drivers/resource.c drivers/tty.c drivers/uart16550.c \
              fs/vfs.c fs/tmpfs.c fs/devfs.c fs/pipe.c \
              kernel/early_console.c kernel/irq.c kernel/main.c kernel/process.c kernel/process_io.c kernel/process_vm.c kernel/sched.c kernel/sync.c \
              kernel/timer.c kernel/workqueue.c \
@@ -48,7 +50,7 @@ TEST_PROBES := $(BUILD)/tests/trap.o $(BUILD)/tests/trap_probe.o $(BUILD)/tests/
                $(BUILD)/tests/sv39_target.o $(BUILD)/tests/sv39_probe.o \
                $(BUILD)/tests/sched_target.o $(BUILD)/tests/sched_probe.o $(BUILD)/tests/wait_target.o \
                $(BUILD)/tests/sync_target.o $(BUILD)/tests/workqueue_target.o $(BUILD)/tests/smp_target.o \
-               $(BUILD)/tests/user_target.o $(BUILD)/tests/vfs_target.o
+               $(BUILD)/tests/user_target.o $(BUILD)/tests/vfs_target.o $(BUILD)/tests/device_target.o $(BUILD)/tests/tty_target.o
 TEST_OBJECTS := $(filter-out $(BUILD)/platform/qemu-virt/boot.o,$(OBJECTS)) $(TEST_BOOT) $(TEST_PROBES)
 COMPILE_FRAGMENTS := $(OBJECTS:.o=.json)
 
@@ -89,6 +91,9 @@ $(BUILD)/user/memory.o: lib/memory.c include/cos/memory.h Makefile
 	@mkdir -p "$(@D)"
 	$(CLANG) $(TARGET_FLAGS) -Iinclude $(USER_CFLAGS) -c "$<" -o "$@"
 
+$(BUILD)/user/shell.o $(BUILD)/user/line_edit.o: user/line_edit.h
+$(BUILD)/user/shell.elf: $(BUILD)/user/line_edit.o
+
 $(BUILD)/user/%.elf: $(BUILD)/user/crt0.o $(BUILD)/user/%.o $(BUILD)/user/libc.o $(BUILD)/user/memory.o $(USER_LD) Makefile
 	$(LLD) -m elf64lriscv --no-relax --no-undefined --strip-debug -T "$(USER_LD)" -o "$@" $(filter %.o,$^)
 
@@ -96,12 +101,12 @@ $(BUILD)/user/%-blob.o: user/rv64/embed.S $(BUILD)/user/%.elf Makefile
 	$(CLANG) $(TARGET_FLAGS) -DUSER_IMAGE=user_$*_elf -DUSER_IMAGE_END=user_$*_elf_end \
 	    -DUSER_ELF='"$(BUILD)/user/$*.elf"' -c "$<" -o "$@"
 
-$(KERNEL): $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(LINKER_SCRIPT) Makefile
-	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO)
+$(KERNEL): $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(USER_MAN) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(USER_MAN)
 
-$(TEST_KERNEL): $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO) $(LINKER_SCRIPT) Makefile
+$(TEST_KERNEL): $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO) $(USER_MAN) $(LINKER_SCRIPT) Makefile
 	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" \
-	    $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO)
+	    $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO) $(USER_MAN)
 
 compile_commands.json: $(COMPILE_FRAGMENTS) tools/compile_commands.py
 	$(PYTHON) tools/compile_commands.py "$@" $(COMPILE_FRAGMENTS)
@@ -168,7 +173,7 @@ test: all $(TEST_KERNEL) $(BUILD)/test/memory $(BUILD)/test/irq-timer \
 	$(BUILD)/test/buddy
 	$(BUILD)/test/heap
 	$(BUILD)/test/sv39
-	$(PYTHON) tests/boot.py --memory-tests --vm-tests --mm-tests --trap-tests --sched-tests --user-tests --vfs-tests \
+	$(PYTHON) tests/boot.py --memory-tests --vm-tests --mm-tests --trap-tests --sched-tests --user-tests --vfs-tests --device-tests \
 	    --cpus "$(QEMU_CPUS)" --timeout "$(BOOT_TIMEOUT)" \
 	    --log "$(BUILD)/boot.log" \
 	    -- $(QEMU) $(QEMU_FLAGS) -kernel "$(TEST_KERNEL)"

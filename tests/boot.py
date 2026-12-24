@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--cpus", type=int, default=1, choices=range(1, 9), help="QEMU hart count")
     parser.add_argument("--user-tests", action="store_true", help="require the user process markers")
     parser.add_argument("--vfs-tests", action="store_true", help="require the VFS marker")
+    parser.add_argument("--device-tests", action="store_true", help="require the device core marker")
     parser.add_argument("--trap-tests", action="store_true", help="require trap test markers")
     parser.add_argument("--memory-tests", action="store_true", help="require the page test marker")
     parser.add_argument("--vm-tests", action="store_true", help="require the Sv39 test marker")
@@ -70,6 +71,11 @@ def main():
     if options.memory_tests:
         expected.insert(1, "MEM:PAGES")
         prefixes += ("MEM:",)
+    if options.device_tests:
+        index = next(i for i, line in enumerate(expected)
+                     if line == "BOOT:PASS" or line.startswith(("SMP:", "USER:", "VFS:")))
+        expected[index:index] = ["DEVICE:TTY", "DEVICE:PASS", "DEVICE:UART"]
+        prefixes += ("DEVICE:",)
     boot_lines = [line for line in log.splitlines() if line.startswith(prefixes)]
     if result.returncode != 0 or boot_lines != expected:
         print(f"Boot failed (QEMU status {result.returncode}, markers {boot_lines}). "

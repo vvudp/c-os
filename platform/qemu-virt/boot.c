@@ -4,6 +4,7 @@
 #include "vm.h"
 
 #include <cos/early_console.h>
+#include <cos/uart16550.h>
 #include <cos/ioremap.h>
 #include <cos/irq.h>
 #include <cos/kernel.h>
@@ -26,6 +27,7 @@ extern char __trap_stack_top[];
 extern void riscv_secondary_entry(void);
 extern const uint8_t user_init_elf[], user_init_elf_end[];
 extern const uint8_t user_echo_elf[], user_echo_elf_end[];
+extern const uint8_t user_man_elf[], user_man_elf_end[];
 #ifndef COS_BOOT_TEST
 extern const uint8_t user_shell_elf[], user_shell_elf_end[];
 #endif
@@ -53,6 +55,8 @@ bool workqueue_target_test(void);
 bool smp_target_test(struct address_space *space);
 bool user_target_test(const struct process_memory_ops *ops, void *memory);
 bool vfs_target_test(void);
+bool device_target_test(void);
+bool tty_target_test(void);
 bool physical_target_test(const struct boot_memory *memory, const struct boot_allocator *boot);
 bool sv39_target_test(struct address_space *space, struct address_space *alternate,
                       phys_addr_t uart, phys_addr_t dtb);
@@ -76,6 +80,19 @@ static const struct process_memory_ops process_memory = {
     .build_space = build_process_space, .map_ram = qemu_virt_map_ram, .timer_hz = VIRT_TIMER_HZ,
 };
 
+static bool install_program(struct vfs *vfs, const char *path, const uint8_t *image,
+                            const uint8_t *end)
+{
+    struct file *file = NULL;
+    if (vfs_open(vfs, path, COS_O_CREAT | COS_O_WRONLY, &file) != 0) {
+        return false;
+    }
+    size_t size = (uintptr_t)end - (uintptr_t)image;
+    bool copied = vfs_write(file, image, size) == (int64_t)size;
+    vfs_file_put(file);
+    return copied;
+}
+
 static bool init_filesystems(void)
 {
     struct vfs *vfs = vfs_system();
@@ -83,17 +100,12 @@ static bool init_filesystems(void)
         return false;
     }
     if (vfs_mkdir(vfs, "/dev") == 0 && vfs_mount(vfs, "/dev", &devfs_ops) == 0) {
-        if (vfs_add_device(vfs, "/dev/console", &devfs_ops, &qemu_console_ops, NULL) == 0 &&
-            vfs_mkdir(vfs, "/bin") == 0) {
-            struct file *file = NULL;
-            if (vfs_open(vfs, "/bin/echo", COS_O_CREAT | COS_O_WRONLY, &file) == 0) {
-                size_t size = (uintptr_t)user_echo_elf_end - (uintptr_t)user_echo_elf;
-                bool copied = vfs_write(file, user_echo_elf, size) == (int64_t)size;
-                vfs_file_put(file);
-                if (copied) {
-                    return true;
-                }
-            }
+        if (vfs_add_device(vfs, "/dev/console", &devfs_ops, &tty_file_ops, &qemu_console_tty) == 0 &&
+            vfs_add_device(vfs, "/dev/ttyS0", &devfs_ops, &tty_file_ops, &qemu_console_tty) == 0 &&
+            vfs_mkdir(vfs, "/bin") == 0 &&
+            install_program(vfs, "/bin/echo", user_echo_elf, user_echo_elf_end) &&
+            install_program(vfs, "/bin/man", user_man_elf, user_man_elf_end)) {
+            return true;
         }
         vfs_unmount(vfs, "/dev");
     }
@@ -242,7 +254,7 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
         early_console_write("BOOT:FAIL Sv39 self-test failed\n");
         boot_stop();
     }
-    if (!memory_services_target_test(space, VIRT_UART_BASE, qemu_virt_uart_status) ||
+    if (!memory_services_target_test(space, VIRT_UART_BASE, uart16550_status) ||
         !early_console_write("MM:SERVICES\n")) {
         early_console_write("BOOT:FAIL kernel memory services self-test failed\n");
         boot_stop();
@@ -278,12 +290,49 @@ _Noreturn void riscv_virt_boot(uintptr_t hart_id, uintptr_t dtb_address)
         boot_stop();
     }
 #endif
+    irq_local_restore(true);
+#ifdef COS_BOOT_TEST
+    if (!tty_target_test() || !early_console_write("DEVICE:TTY\n")) {
+        early_console_write("BOOT:FAIL TTY self-test failed\n");
+        boot_stop();
+    }
+    if (!device_target_test() || !early_console_write("DEVICE:PASS\n")) {
+        early_console_write("BOOT:FAIL device model self-test failed\n");
+        boot_stop();
+    }
+#endif
     if (!start_secondaries(space, &harts, hart_id)) {
         early_console_write("BOOT:FAIL secondary hart startup failed\n");
         boot_stop();
     }
     early_console_write_hex("C-OS: online harts = ", harts.count);
+#ifdef COS_BOOT_TEST
+    struct io_stats before_uart;
+    struct io_stats bound_uart;
+    struct io_stats removed_uart;
+    ioremap_read_stats(&before_uart);
+    if (!qemu_virt_console_start()) {
+        early_console_write("BOOT:FAIL UART probe self-test failed\n");
+        boot_stop();
+    }
+    ioremap_read_stats(&bound_uart);
+    qemu_virt_console_stop();
+    ioremap_read_stats(&removed_uart);
+    if (bound_uart.mappings != before_uart.mappings + 1 ||
+        bound_uart.mapped_pages != before_uart.mapped_pages + 1 ||
+        removed_uart.mappings != before_uart.mappings ||
+        removed_uart.mapped_pages != before_uart.mapped_pages ||
+        !early_console_write("DEVICE:UART\n")) {
+        early_console_write("BOOT:FAIL UART removal self-test failed\n");
+        boot_stop();
+    }
+#endif
+    if (!qemu_virt_console_start()) {
+        early_console_write("BOOT:FAIL UART driver initialization failed\n");
+        boot_stop();
+    }
     if (!init_filesystems()) {
+        qemu_virt_console_stop();
         early_console_write("BOOT:FAIL filesystem initialization failed\n");
         boot_stop();
     }

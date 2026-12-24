@@ -15,12 +15,20 @@
 | v0.4 用户态第一阶段 | RV64 原生静态 ELF、独立 Sv39 页表与带保护页的用户栈、U 态异常隔离，以及 `write`、`exit`、`getpid`、`yield`。普通镜像运行内置 `init.elf`。 |
 | v0.5 VFS 与基础用户空间 | tmpfs、挂载、目录、路径和描述符 I/O，devfs 控制台、匿名 pipe、poll、最小 libc、init 和用户态 shell。 |
 | RV64 进程扩展 | `fork/execve/waitpid`、COW、匿名及文件私有映射、基础信号、用户线程、进程工作目录和 shell 外部程序。 |
+| v0.6 设备驱动核心 | 总线、设备、驱动、设备类、引用、延迟探测、同步事件及托管回收。QEMU virt 的轮询 UART 已通过资源驱动接入 devfs。详见 [设备驱动设计](DRIVERS.md)。 |
+| 串口 TTY | 共享终端设备、环形输入队列、输出 CRLF、ANSI 行编辑和组合键、会话历史及独立的 man。详见 [TTY](TTY.md)。 |
 | v0.6 RV64 SMP | QEMU virt 启动 1–8 hart。每 hart 有独立运行队列、空闲线程、陷阱栈和定时器。支持跨核唤醒、主动迁移、跨核同步，以及页表回收前的同步 TLB shootdown。 |
 | V01-06 陷阱、IRQ 和时间核心 | RV64 完整整数 Trap Frame、可恢复同步异常、`ecall` 分类、通用 IRQ 表和 SBI TIME 单次事件。 |
 | 启动测试 | 已有主机单元测试和 QEMU 启动、陷阱及定时中断测试。完整 v0.1 集成回归与 CI 仍属于 V01-08。 |
 | 已验证工具链 | Clang/LLD 22.1.8、GNU Make 4.4.1、QEMU 10.2.2、OpenSBI 1.7。 |
 
 ## 已执行验证
+
+- Shell 的工作目录提示符、长路径缩写、`cd -`、`clear` 与错误信息通过单 hart、四 hart 和八 hart／256 MiB 串口回归。测试验证切换失败时提示符和上一个目录保持正确。
+- TTY 和 Shell 通过单 hart、四 hart 和八 hart／256 MiB 启动及真实串口回归，覆盖输入绕回、挂断、短写补发 LF、组合键、历史、man 和原有文件命令。
+
+- v0.6 设备核心通过 `make test`、`make test-smp` 和八 hart／256 MiB 回归。`DEVICE:PASS` 覆盖两种注册顺序、重复注册、失败和延迟探测、取消、解绑通知、引用存活和逆序回收。`DEVICE:UART` 验证 UART 注销恢复 MMIO 统计。串口 Shell 验证重新绑定后的控制台读写。
+- 系统调用改用按 ABI 编号索引的只读分派表。`make test` 和 `make test-smp` 均通过，覆盖未分配编号、超出表范围的编号，以及低 32 位与已注册调用相同的非法编号。
 
 - `make test` 和 `make test QEMU_MEMORY=256M` 均通过。主机用例覆盖 Buddy 分裂、合并和碎片。单 hart 虚拟机通过连续页、全页池分配和回收、非法指令、预期断点和定时器检查后，以状态 0 关机。
 - 128 MiB QEMU 补加 32 KiB FDT 静态保留区后，空闲页数减少 8 页，启动回归仍通过。
