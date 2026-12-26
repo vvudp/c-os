@@ -4,8 +4,6 @@
 #include <cos/memory.h>
 #include <uapi/cos/syscall.h>
 
-#define TMPFS_MAX_FILE (64U * 1024U)
-
 struct tmpfs_file {
     struct spinlock lock;
     uint8_t *bytes;
@@ -58,7 +56,7 @@ static int64_t tmpfs_write(void *object, size_t *offset, const void *buffer, siz
     bool enabled = spin_lock_irqsave(&file->lock);
     size_t start = (flags & COS_O_APPEND) != 0 ? file->size : *offset;
     int64_t result = -COS_ENOSPC;
-    if (start <= TMPFS_MAX_FILE && length <= TMPFS_MAX_FILE - start) {
+    if (start <= VFS_FILE_MAX && length <= VFS_FILE_MAX - start) {
         size_t end = start + length;
         if (grow(file, end)) {
             if (start > file->size) {

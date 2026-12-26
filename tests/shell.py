@@ -1,4 +1,4 @@
-"""Drive the ordinary image's interactive shell over the QEMU serial console."""
+"""Drive the interactive shell and optional development tools over QEMU serial."""
 
 import argparse
 import os
@@ -8,7 +8,84 @@ import subprocess
 import time
 
 
-def exercise(process, log, timeout):
+def development_tools(send, until, expect):
+    expect(b"cd /tmp\r", next_cwd=b"/tmp")
+    expect(b"man vim\r", b"VIM(1) - edit a text file")
+    expect(b"man cc\r", b"CC(1) - compile and link C programs with TinyCC")
+    expect(b"cc -v\r", b"TinyCC 0.9.28rc (C-OS RV64)")
+
+    def edit(keys, marker):
+        send(b"vim hello.c\r")
+        # Wait for Vim to finish drawing and restore the cursor before typing.
+        screen = until(b"\x1b[?25h")
+        if marker not in screen:
+            raise RuntimeError(f"unexpected Vim buffer: {screen[-400:]!r}")
+        if b" written" not in expect(keys + b":wq\r"):
+            raise RuntimeError("Vim did not confirm the write")
+
+    def success(command, expected=None):
+        output = expect(command + b"\r", expected)
+        if b"command failed" in output or b"cannot execute" in output or b"error:" in output:
+            raise RuntimeError(f"{command!r} failed: {output[-200:]!r}")
+
+    success(b"cc /examples/hello.c -o example")
+    success(b"./example", b"Hello, C-OS! 6 * 7 = 42")
+    if b"could not write" not in expect(b"cc /examples/hello.c -o /missing/example\r",
+                                       b"cc: command failed"):
+        raise RuntimeError("missing output path diagnostic")
+
+    source = (b"#include <stdio.h>\r"
+              b"int main(int argc, char **argv) {\r"
+              b'    printf("%s = %d\\n", argv[1], 6 * 7);\r'
+              b"    return argc != 2;\r}")
+    edit(b"i" + source + b"\x1b", b'"hello.c" [New]')
+    if source.replace(b"\r", b"\r\n") + b"\r\n" not in expect(b"cat hello.c\r"):
+        raise RuntimeError("saved source differs from the typed text")
+    success(b"cc hello.c -o hello")
+    success(b"./hello result", b"result = 42")
+    edit(b":%s/6/8/\r", b"#include <stdio.h>")
+    success(b"cc -o hello hello.c")
+    success(b"./hello edited", b"edited = 56")
+    send(b"vim hello.c\r")
+    until(b"\x1b[?25h")
+    expect(b"iunsaved\x1b:q!\r")
+    expect(b"cc hello.c -o hello.c\r", b"cc: command failed")
+    if source.replace(b"6 * 7", b"8 * 7").replace(b"\r", b"\r\n") not in expect(b"cat hello.c\r"):
+        raise RuntimeError("discarding an edit or rejecting -o overwrote the source")
+
+    # A diagnostic must not replace the last successful build.
+    for source, diagnostic in [
+        (b"int main(){oops;}", b"undeclared"),
+        (b"int main(){double x=0;}", b"floating point is unsupported"),
+        (b"int f(void); int main(){return f();}", b"unresolved reference"),
+    ]:
+        expect(b"write bad.c " + source + b"\r")
+        if diagnostic not in expect(b"cc bad.c -o hello\r", b"cc: command failed"):
+            raise RuntimeError(f"missing diagnostic {diagnostic!r}")
+        success(b"./hello preserved", b"preserved = 56")
+
+    success(b"write add.c int add(int a,int b){return a+b;}")
+    send(b"vim main.c\r")
+    until(b"\x1b[?25h")
+    expect(b"i#include <stdio.h>\r#include <stdlib.h>\rint add(int,int);\r"
+           b"int main(){int *p=malloc(sizeof(*p));if(!p)return 1;\r"
+           b'*p=add(3,4);if(*p==7)puts("linked");free(p);return 0;}\x1b:wq\r')
+    success(b"cc main.c add.c")
+    success(b"./a.out", b"linked")
+
+    # Cross the ordinary image's limit, then deliberately exceed the dev limit.
+    success(b"write large.c char a[70000]={42}; int main(){return a[0]!=42 || a[69999]!=0;}")
+    success(b"cc large.c -o large")
+    success(b"./large")
+    success(b"write large.c char a[2100000]={1}; int main(){return 0;}")
+    if b"incomplete output" not in expect(b"cc large.c -o oversized\r", b"cc: command failed"):
+        raise RuntimeError("missing diagnostic for oversized ELF")
+    if b"oversized" in expect(b"ls\r").splitlines():
+        raise RuntimeError("compiler left a truncated executable")
+    expect(b"cd /\r", next_cwd=b"/")
+
+
+def exercise(process, log, timeout, development):
     deadline = time.monotonic() + timeout
     pending = bytearray()
     with selectors.DefaultSelector() as selector:
@@ -123,6 +200,8 @@ def exercise(process, log, timeout):
         if b"\x1b[2J\x1b[H" not in until(prompt()):
             raise RuntimeError("Ctrl+L did not clear the screen")
         expect(b"\r", b"redraw")
+        if development:
+            development_tools(send, until, expect)
         send(b"\x04")
         until(b"\r\n")
 
@@ -130,6 +209,7 @@ def exercise(process, log, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--development", action="store_true")
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -141,7 +221,7 @@ def main():
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     ) as process:
         try:
-            exercise(process, log, args.timeout)
+            exercise(process, log, args.timeout, args.development)
         except (OSError, RuntimeError) as error:
             print(f"Shell test failed: {error}. Log: {args.log}")
             return 1
@@ -153,6 +233,8 @@ def main():
                 process.kill()
                 process.wait()
 
+    if args.development:
+        print("Development tools passed (Vim, native C compilation, linking and execution).")
     print(f"Shell passed (serial commands, file contents, editing, history and manuals). Log: {args.log}")
     return 0
 

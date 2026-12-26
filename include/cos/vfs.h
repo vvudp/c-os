@@ -4,6 +4,13 @@
 #include <cos/spinlock.h>
 #include <uapi/cos/fs.h>
 
+/* Maximal tmpfs file and exec snapshot size. Internal to this image. */
+#ifdef COS_DEVELOPMENT
+#define VFS_FILE_MAX (2U * 1024U * 1024U)
+#else
+#define VFS_FILE_MAX (64U * 1024U)
+#endif
+
 struct file;
 struct mount;
 struct inode;

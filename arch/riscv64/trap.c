@@ -82,7 +82,7 @@ uintptr_t riscv_trap_dispatch(struct riscv_trap_frame *frame)
     switch (riscv_trap_kind(frame->scause)) {
     case RISCV_TRAP_ECALL:
         if (user && cause == RV_ECALL_USER) {
-            return riscv_user_syscall(frame);
+            return riscv_user_unwind(frame);
         }
         trap_fatal("BOOT:FAIL unsupported system call\n", frame);
     case RISCV_TRAP_INTERRUPT:
@@ -92,18 +92,21 @@ uintptr_t riscv_trap_dispatch(struct riscv_trap_frame *frame)
         } else if (cause != RV_IRQ_SUPERVISOR_TIMER || !irq_dispatch(IRQ_LOCAL_TIMER)) {
             trap_fatal("BOOT:FAIL unhandled interrupt\n", frame);
         }
-        if (user) {
-            return riscv_user_interrupt(frame, sched_take_preempt_request());
-        }
         if (sched_take_preempt_request()) {
+            if (user) {
+                return riscv_user_unwind(frame);
+            }
             struct riscv_trap_frame *saved = (void *)(uintptr_t)(frame->x[2] - sizeof(*frame));
             *saved = *frame;
             return (uintptr_t)saved;
         }
+        if (user) {
+            riscv_user_resume();
+        }
         return 0;
     case RISCV_TRAP_EXCEPTION:
         if (user) {
-            return riscv_user_fault(frame);
+            return riscv_user_unwind(frame);
         }
         if (cause < EXCEPTION_COUNT && exception_handlers[cpu_index()][cause] != NULL) {
             uint64_t resume_pc = frame->sepc;

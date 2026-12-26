@@ -1,5 +1,7 @@
 # 当前状态
 
+现有机制、QEMU 部署和用户态 clangd 配置详见 [原理与开发环境指南](PRINCIPLES.md)。当前编译数据库包含内核翻译单元，用户态编译参数需要按指南配置。
+
 ## 启动与物理内存
 
 | 项目 | 状态 |
@@ -15,14 +17,25 @@
 | v0.4 用户态第一阶段 | RV64 原生静态 ELF、独立 Sv39 页表与带保护页的用户栈、U 态异常隔离，以及 `write`、`exit`、`getpid`、`yield`。普通镜像运行内置 `init.elf`。 |
 | v0.5 VFS 与基础用户空间 | tmpfs、挂载、目录、路径和描述符 I/O，devfs 控制台、匿名 pipe、poll、最小 libc、init 和用户态 shell。 |
 | RV64 进程扩展 | `fork/execve/waitpid`、COW、匿名及文件私有映射、基础信号、用户线程、进程工作目录和 shell 外部程序。 |
+| 用户态执行与架构边界 | 通用进程层处理信号、系统调用和 COW。RV64 后端负责现场布局、异常分类、寄存器约定和 ELF 机器属性。普通系统调用只在交还陷阱栈时保存一次现场。详见 [用户态进程](ARCHITECTURE.md#用户态进程)。 |
 | v0.6 设备驱动核心 | 总线、设备、驱动、设备类、引用、延迟探测、同步事件及托管回收。QEMU virt 的轮询 UART 已通过资源驱动接入 devfs。详见 [设备驱动设计](DRIVERS.md)。 |
 | 串口 TTY | 共享终端设备、环形输入队列、输出 CRLF、ANSI 行编辑和组合键、会话历史及独立的 man。详见 [TTY](TTY.md)。 |
+| RV64 开发镜像 | `make run-dev` 提供 Vim 9.1 Tiny、基于 TinyCC 的 `cc`、精简头文件和运行库、`/examples/hello.c` 以及 `man vim` 和 `man cc`。支持在 C-OS 中编辑、编译、静态链接并运行整数 C 程序。当前为 80×24 串口和易失的 tmpfs，文件上限 2 MiB，尚无完整标准库、浮点代码生成或持久存储。见[移植说明](../ports/README.md)。 |
 | v0.6 RV64 SMP | QEMU virt 启动 1–8 hart。每 hart 有独立运行队列、空闲线程、陷阱栈和定时器。支持跨核唤醒、主动迁移、跨核同步，以及页表回收前的同步 TLB shootdown。 |
 | V01-06 陷阱、IRQ 和时间核心 | RV64 完整整数 Trap Frame、可恢复同步异常、`ecall` 分类、通用 IRQ 表和 SBI TIME 单次事件。 |
 | 启动测试 | 已有主机单元测试和 QEMU 启动、陷阱及定时中断测试。完整 v0.1 集成回归与 CI 仍属于 V01-08。 |
 | 已验证工具链 | Clang/LLD 22.1.8、GNU Make 4.4.1、QEMU 10.2.2、OpenSBI 1.7。 |
 
 ## 已执行验证
+
+- 开发镜像在单 hart、四 hart 和八 hart／256 MiB 下通过 `make -j12 test-dev`。串口测试覆盖真实 Vim 插入、保存、替换与放弃修改，编译示例和多文件程序、执行结果、编译及链接失败和超限输出清理。普通镜像的 `make -j12 test`、`make -j12 test-smp` 和 `make -j12 test QEMU_CPUS=8 QEMU_MEMORY=256M` 也已通过。
+- 在仅预置四份上游压缩包的独立目录中重新构建并通过单 hart 开发镜像回归。`vim.elf`、`cc.elf` 和 `crt.o` 与工作区产物逐字节相同。损坏的 musl 缓存会在解包前被拒绝。
+
+- 用户现场改动通过 `make -j4 test`、`make -j4 test-smp` 和 `make -j4 test QEMU_CPUS=8 QEMU_MEMORY=256M`，含主机单测、启动和 Shell。干净目录单核构建通过。四 hart 下将 `64d0186` 原版用户 ELF 和测试夹具嵌入新内核，启动与串口回归通过。
+- 与 `64d0186` 对比，普通系统调用往返的三次批量复制共 800 字节，现只保存 34 个 64 位字段，共 272 字节。RV64 每个用户线程含运行现场和信号备份，结构体由 552 增至 608 字节，仍用 1024 字节 Slab。内嵌主线程的进程对象由 1448 增至 1504 字节，仍用 2048 字节 Slab。
+- 在两个隔离构建中使用相同的临时 init，先读一次 PID，再用 `rdtime` 包围 10000 次 `cos_syscall3(COS_SYS_GETPID, 0, 0, 0)` 和结果校验。上表工具链、QEMU virt 默认 TCG、单 hart、128 MiB，交替运行各 5 次。10 MHz 计时器读数差的中位数由 1577464 降至 1456640 tick，耗时减少约 7.7%。另加 `-icount shift=0,align=off,sleep=off` 后分别为 453834 和 67106 个虚拟 tick。两组数值只反映此模拟器和负载，未测实板。
+- 使用不含 RV64 寄存器字段的临时头文件，Clang 为 ARMv7、AArch64、x86-64 分别编译了 `kernel/process.c`、`kernel/process_vm.c`、`kernel/process_io.c` 和 `lib/elf.c`。此项只检查通用代码的编译依赖，未链接或启动其他架构。
+- 在两个独立副本中分别漏存 `x31` 和将非法指令归入普通故障。两份负例镜像均触发用户进程自检失败，前者未到达 `USER:NORMAL`，后者在 `USER:MMAP` 之后、`USER:SIGNAL` 之前停止。
 
 - Shell 的工作目录提示符、长路径缩写、`cd -`、`clear` 与错误信息通过单 hart、四 hart 和八 hart／256 MiB 串口回归。测试验证切换失败时提示符和上一个目录保持正确。
 - TTY 和 Shell 通过单 hart、四 hart 和八 hart／256 MiB 启动及真实串口回归，覆盖输入绕回、挂断、短写补发 LF、组合键、历史、man 和原有文件命令。
@@ -53,7 +66,7 @@
 
 - [x] V01-01 构建与目标配置。
 - [x] V01-02 固件入口和诊断。
-- [ ] V01-03 硬件描述与引导清单。内存范围已接通，CPU、UART 与 PLIC 资源仍待解析。
+- [ ] V01-03 硬件描述与引导清单。RAM、保留区与启用的 hart ID 已接通，时基、UART 与 PLIC 等资源仍待解析。
 - [x] V01-04 物理页分配。
 - [x] V01-05 Sv39 与通用 VM。已验证地址空间切换、4 KiB 页和 RV64 跨核 TLB 失效。
 - [x] V01-06 陷阱、IRQ 和时间核心。

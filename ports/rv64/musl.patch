@@ -1,0 +1,6 @@
+--- a/src/malloc/mallocng/malloc.c
++++ b/src/malloc/mallocng/malloc.c
+@@ -82 +82,2 @@
+-			p = mmap(0, n*pagesize, PROT_NONE,
++			/* C-OS v1 cannot later enable pages with mprotect. */
++			p = mmap(0, n*pagesize, PROT_READ|PROT_WRITE,

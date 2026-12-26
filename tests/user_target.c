@@ -43,7 +43,13 @@ static bool bad_elf(const struct process_memory_ops *ops, void *memory)
     memcpy(copy, user_fixture_elf, size);
     copy[18] = 0; /* Wrong machine. */
     bool bad_machine = !process_run(copy, size, "bad", ops, memory, &untouched);
-    memcpy(copy, user_fixture_elf, size);
+    copy[18] = user_fixture_elf[18];
+    copy[48] |= 2; /* A floating-point ABI is unsupported. */
+    bool bad_flags = !process_run(copy, size, "bad", ops, memory, &untouched);
+    copy[48] = user_fixture_elf[48];
+    copy[24] |= 1; /* Odd entry PC within executable code. */
+    bool bad_entry = !process_run(copy, size, "bad", ops, memory, &untouched);
+    copy[24] = user_fixture_elf[24];
     memset(copy + 32, 0xff, 8); /* Out-of-file program headers. */
     bool bad_offset = !process_run(copy, size, "bad", ops, memory, &untouched);
     bool truncated = !process_run(user_fixture_elf, 63, "bad", ops, memory, &untouched);
@@ -52,8 +58,8 @@ static bool bad_elf(const struct process_memory_ops *ops, void *memory)
     backing_map = ops->map_ram;
     map_budget = 1;
     bool rolled_back = !run_fixture(&fail, memory, "normal", &untouched) && map_budget == 0;
-    return kfree(copy) && bad_machine && bad_offset && truncated && rolled_back &&
-           untouched.pid == UINT32_MAX;
+    return kfree(copy) && bad_machine && bad_flags && bad_entry && bad_offset && truncated &&
+           rolled_back && untouched.pid == UINT32_MAX;
 }
 
 static void peer(void *context)
@@ -140,11 +146,13 @@ bool user_target_test(const struct process_memory_ops *ops, void *memory)
     struct process_result timer;
     bool preempted = armed && run_fixture(ops, memory, "timer", &timer) &&
                      !timer.faulted && timer.status == 29 && atomic_load(&ran);
+    bool still_masked = !irq_local_save();
     bool pending = armed && timer_cancel();
     thread_yield();
     irq_local_restore(enabled);
     kheap_read_stats(&after);
-    return preempted && !pending && address_space_current() == kernel && page_free_count() == pages &&
+    return preempted && still_masked && !pending && address_space_current() == kernel &&
+           page_free_count() == pages &&
            before.live_objects == after.live_objects && before.live_bytes == after.live_bytes &&
            before.slab_pages == after.slab_pages && before.large_pages == after.large_pages &&
            early_console_write("USER:PREEMPT\n");

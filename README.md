@@ -14,13 +14,46 @@ make test-smp
 make debug
 ```
 
-- `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库目录即可使用该数据库。
+- `make` 生成 `build/kernel.elf` 和仓库根目录的 `compile_commands.json`。在 VS Code 中用 clangd 打开仓库根目录可读取该数据库。用户态源码的额外配置见 [VS Code 排查指南](docs/PRINCIPLES.md#vs-code-红线的根因与修正)。
 - `make run` 启动普通镜像，执行内置的 `build/user/init.elf`，随后进入用户态 Shell，提示符会显示当前目录，例如 `cos:/tmp$ `。可以试用 `cd -`、`pwd`、`clear`、`history` 和 `man shell`。用 Ctrl-C 结束 QEMU。原生 RV64 syscall 约定见 [ABI 文档](docs/ABI.md)。
 - `make test` 运行主机 FDT、物理页、内核堆、Sv39、MMIO、内存例程、IRQ 和定时器测试。QEMU 回归覆盖真实 MMIO、保护页、页权限、异常和定时中断。测试镜像经 SBI 关机，输出保存在 `build/boot.log`。普通镜像的串口 shell 测试记录在 `build/shell.log`。
 - `make test-smp` 运行四 hart 启动回归，覆盖跨核唤醒、迁移与远端 TLB 失效。可用 `QEMU_CPUS` 指定 `make run` 或 `make test` 的 hart 数。
 - `make debug` 暂停 CPU 并监听本机 TCP 1234。另开终端运行 `gdb build/kernel.elf`，执行 `target remote 127.0.0.1:1234`、`hbreak *_start` 和 `continue`。 [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)
 
 可用 `OPENSBI=/path/to/fw_dynamic.bin` 选择固件，通过 `QEMU_MEMORY=256M` 修改 RAM，或通过 `BOOT_TIMEOUT=15` 修改测试超时秒数。在无法使用 TCP 的环境中，先运行 `make`，再从 GDB 用 `target remote | make -s debug GDB_ENDPOINT=stdio QEMU_SERIAL=file:build/debug.log` 启动调试。串口写入文件，GDB 协议使用进程管道。
+
+## 在 C-OS 里用 Vim 编写和运行 C 程序
+
+运行 `make -j4 run-dev` 启动可选的 RV64 开发镜像。首次构建会下载并校验 Vim、TinyCC、musl 和 compiler-rt 源码，需要 curl、tar、gzip、xz、patch、llvm-ar 和 llvm-ranlib。缓存、版本和离线构建方法见[移植说明](ports/README.md)。普通构建和 `make test` 不下载这些依赖。
+
+在 C-OS 的 Shell 中可以直接编译示例，预期输出为 `Hello, C-OS! 6 * 7 = 42`。
+
+```sh
+cd /tmp
+cc /examples/hello.c -o hello
+./hello
+vim demo.c
+```
+
+在 Vim 中按 `i`，输入以下程序。
+
+```c
+#include <stdio.h>
+
+int main(void)
+{
+    puts("Hello from Vim");
+    return 0;
+}
+```
+
+按 Esc，输入 `:wq` 并回车。回到 Shell 后运行 `cc demo.c -o demo` 和 `./demo`。可用 `man vim` 和 `man cc` 查看用法。
+
+**文件只保存在内存中，退出 QEMU 或重启会丢失。** 当前使用固定 80×24 的串口终端和 Vim Tiny。`cc` 支持整数 C 程序、多源文件静态链接及一组精简的头文件和库函数。`make test-dev` 会在独立的虚拟机中验证编辑、编译和执行。
+
+## 原理与开发环境
+
+[原理与开发环境指南](docs/PRINCIPLES.md) 从启动到 Shell 串讲现有机制，并解释 QEMU 与实板的区别、头文件查找、VS Code 跳转和用户态红线的排查方法。
 
 ## 启动路径与文件
 

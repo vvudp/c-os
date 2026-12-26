@@ -1,0 +1,101 @@
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -2664,4 +2664,3 @@
+ #endif
+-            if ((k & 0xfff0) == 0x240) /* RELRO sections */
+-                d->relro = 1, f |= SHFX_RELRO;
++            /* C-OS, 2026-12-26: static images have no runtime relocator. */
+             /* start new header when flags changed, but avoid zero memsz */
+@@ -2788,6 +2787,5 @@
+             if (s1->output_format == TCC_OUTPUT_FORMAT_ELF) {
+-                /* if in the middle of a page, w e duplicate the page in
+-                   memory so that one copy is RX and the other is RW */
+-                if ((addr & (s_align - 1)) != 0)
+-                    addr += s_align;
++                /* C-OS loads disjoint, page-aligned segments. */
++                if (align < s_align - 1)
++                    align = s_align - 1;
+             } else {
+@@ -3028,4 +3026,3 @@
+ #elif defined TCC_TARGET_RISCV64
+-    /* XXX should be configurable */
+-    ehdr.e_flags = EF_RISCV_FLOAT_ABI_DOUBLE;
++    ehdr.e_flags = 0; /* C-OS LP64, integer registers only */
+ #endif
+@@ -3139,6 +3136,9 @@
+         mode = 0777;
+-    unlink(filename);
+     fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, mode);
+-    if (fd < 0 || (f = fdopen(fd, "wb")) == NULL)
+-        return tcc_error_noabort("could not write '%s: %s'", filename, strerror(errno));
++    if (fd < 0 || (f = fdopen(fd, "wb")) == NULL) {
++        int saved_errno = errno;
++        if (fd >= 0)
++            close(fd);
++        return tcc_error_noabort("could not write '%s': %s", filename, strerror(saved_errno));
++    }
+     if (s1->verbose)
+@@ -3154,4 +3154,8 @@
+         ret = tcc_output_binary(s1, f);
+-    fclose(f);
+-
++    if (ferror(f))
++        ret = -1;
++    if (fclose(f) || ret < 0) {
++        unlink(filename);
++        return tcc_error_noabort("incomplete output '%s'", filename);
++    }
+     return ret;
+@@ -3339,3 +3343 @@
+-#ifdef TCC_TARGET_RISCV64
+-    create_riscv_attribute_section(s1);
+-#endif
++    /* C-OS omits the upstream hard-float ISA attributes. */
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -4884,14 +4884,6 @@
+             tcc_error("_Complex is not yet supported");
++        /* C-OS, 2026-12-26: reject floating types and constants. */
+         case TOK_FLOAT:
+-            u = VT_FLOAT;
+-            goto basic_type;
+         case TOK_DOUBLE:
+-            if ((t & (VT_BTYPE|VT_LONG)) == VT_LONG) {
+-                t = (t & ~(VT_BTYPE|VT_LONG)) | VT_LDOUBLE;
+-            } else {
+-                u = VT_DOUBLE;
+-                goto basic_type;
+-            }
+-            next();
+-            break;
++            tcc_error("floating point is unsupported on C-OS RV64");
+         case TOK_ENUM:
+@@ -5726,15 +5718,5 @@
+     case TOK_CFLOAT:
+-        t = VT_FLOAT;
+-	goto push_tokc;
+     case TOK_CDOUBLE:
+-        t = VT_DOUBLE;
+-	goto push_tokc;
+     case TOK_CLDOUBLE:
+-#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
+-        t = VT_DOUBLE | VT_LONG;
+-        tokc.d = tokc.ld;
+-#else
+-        t = VT_LDOUBLE;
+-#endif
+-	goto push_tokc;
++        tcc_error("floating point is unsupported on C-OS RV64");
+     case TOK_CLONG:
+--- a/riscv64-gen.c
++++ b/riscv64-gen.c
+@@ -49,8 +49,5 @@
+     "__riscv_xlen 64\0"
+-    "__riscv_flen 64\0"
+     "__riscv_div\0"
+     "__riscv_mul\0"
+-    "__riscv_fdiv\0"
+-    "__riscv_fsqrt\0"
+-    "__riscv_float_abi_double\0"
++    "__riscv_float_abi_soft\0" /* C-OS LP64, 2026-12-26 */
+     ;

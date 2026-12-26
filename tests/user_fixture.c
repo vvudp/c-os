@@ -8,25 +8,31 @@ static volatile uint64_t zero_word;
 static volatile uint64_t data_word = 0x8123;
 static _Alignas(4096) uint8_t crossing[8192];
 
-static bool registers_preserved(void)
+static bool registers_preserved(long number, long first, long second, long expected)
 {
-    register long a0 __asm__("a0") = 0;
-    register long a1 __asm__("a1") = 11;
+    register long a0 __asm__("a0") = first;
+    register long a1 __asm__("a1") = second;
     register long a2 __asm__("a2") = 12;
     register long a3 __asm__("a3") = 13;
     register long a4 __asm__("a4") = 14;
     register long a5 __asm__("a5") = 15;
     register long a6 __asm__("a6") = 16;
-    register long a7 __asm__("a7") = COS_SYS_GETPID;
+    register long a7 __asm__("a7") = number;
+    register long t0 __asm__("t0") = 0x123456789abcdefL;
+    register long t6 __asm__("t6") = -31;
     __asm__ volatile ("ecall" : "+r"(a0), "+r"(a1), "+r"(a2), "+r"(a3), "+r"(a4),
-                      "+r"(a5), "+r"(a6), "+r"(a7) :: "memory");
-    return a0 > 0 && a1 == 11 && a2 == 12 && a3 == 13 && a4 == 14 && a5 == 15 &&
-           a6 == 16 && a7 == COS_SYS_GETPID;
+                      "+r"(a5), "+r"(a6), "+r"(a7), "+r"(t0), "+r"(t6) :: "memory");
+    return a0 == expected && a1 == second && a2 == 12 && a3 == 13 && a4 == 14 && a5 == 15 &&
+           a6 == 16 && a7 == number && t0 == 0x123456789abcdefL && t6 == -31;
 }
 
 static int normal(void)
 {
-    if (zero_word != 0 || data_word != 0x8123 || !registers_preserved()) {
+    long pid = cos_syscall3(COS_SYS_GETPID, 0, 0, 0);
+    if (zero_word != 0 || data_word != 0x8123 || pid <= 0 ||
+        !registers_preserved(COS_SYS_GETPID, 0, 11, pid) ||
+        !registers_preserved(COS_SYS_YIELD, 99, 11, 0) ||
+        !registers_preserved((1L << 32) | COS_SYS_GETPID, 99, 11, -COS_ENOSYS)) {
         return 90;
     }
     data_word = 0;
@@ -34,14 +40,12 @@ static int normal(void)
     crossing[4095] = 'K';
     crossing[4096] = '!';
     crossing[4097] = '\n';
-    long pid = cos_syscall3(COS_SYS_GETPID, 0, 0, 0);
-    if (pid <= 0 || cos_syscall3(COS_SYS_WRITE, 1, (uintptr_t)&crossing[4094], 4) != 4 ||
+    if (cos_syscall3(COS_SYS_WRITE, 1, (uintptr_t)&crossing[4094], 4) != 4 ||
         cos_syscall3(COS_SYS_YIELD, 0, 0, 0) != 0 ||
         cos_syscall3(COS_SYS_GETPID, 0, 0, 0) != pid ||
         cos_syscall3(0, 0, 0, 0) != -COS_ENOSYS ||
         cos_syscall3(999, 0, 0, 0) != -COS_ENOSYS ||
-        cos_syscall3(-1, 0, 0, 0) != -COS_ENOSYS ||
-        cos_syscall3((1L << 32) | COS_SYS_GETPID, 0, 0, 0) != -COS_ENOSYS) {
+        cos_syscall3(-1, 0, 0, 0) != -COS_ENOSYS) {
         return 91;
     }
     return 17;
@@ -244,16 +248,45 @@ static int fork_test(void)
 
 static void on_signal(int signal)
 {
-    atomic_store(&signal_seen, signal);
+    /* Reuse the live context before sigreturn restores the interrupted one. */
+    if (sched_yield() == 0) {
+        atomic_store(&signal_seen, signal);
+    }
+}
+
+static bool child_fault(int expected)
+{
+    int pid = fork();
+    if (pid == 0) {
+        if (expected == COS_SIGILL) {
+            __asm__ volatile (".word 0");
+        } else {
+            /* A read-only private mapping is not a recoverable COW fault. */
+            volatile uint8_t *page = mmap(NULL, 4096, COS_PROT_READ,
+                                          COS_MAP_PRIVATE | COS_MAP_ANONYMOUS, -1, 0);
+            if (page != (void *)-1) {
+                page[0] = 1;
+            }
+        }
+        _exit(1);
+    }
+    uint32_t status;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && status == (uint32_t)expected;
 }
 
 static int signal_test(void)
 {
-    if (set_signal(COS_SIGUSR1, on_signal) != 0 || kill(getpid(), COS_SIGUSR1) != 0 ||
+    uintptr_t handler = (uintptr_t)on_signal;
+    uintptr_t high_alias = handler | (1UL << 32);
+    if (cos_syscall3(COS_SYS_SIGACTION, COS_SIGUSR1, handler | 1, handler) != -COS_EINVAL ||
+        cos_syscall3(COS_SYS_SIGACTION, COS_SIGUSR1, handler, high_alias) != -COS_EINVAL ||
+        set_signal(COS_SIGUSR1, on_signal) != 0 ||
+        !registers_preserved(COS_SYS_KILL, getpid(), COS_SIGUSR1, 0) ||
         atomic_load(&signal_seen) != COS_SIGUSR1 ||
         set_signal(COS_SIGKILL, on_signal) != -1 || errno != COS_EINVAL ||
         cos_syscall3(COS_SYS_SIGRETURN, 0, 0, 0) != -COS_EINVAL ||
-        kill(INT32_MAX, COS_SIGTERM) != -1 || errno != COS_ESRCH) {
+        kill(INT32_MAX, COS_SIGTERM) != -1 || errno != COS_ESRCH ||
+        !child_fault(COS_SIGILL) || !child_fault(COS_SIGSEGV)) {
         return 111;
     }
     int32_t ends[2];
@@ -336,6 +369,9 @@ static int thread_test(void)
         return 117;
     }
     int pid = getpid();
+    if (thread_create(thread_body, &pid, stack + 4 * 4096 - 8) != -1 || errno != COS_EINVAL) {
+        return 117;
+    }
     int tid = thread_create(thread_body, &pid, stack + 4 * 4096);
     if (tid <= 0 || tid == pid) {
         return 118;

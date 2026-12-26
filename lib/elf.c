@@ -1,5 +1,6 @@
 #include <cos/elf.h>
 
+#include <arch/user_abi.h>
 #include <cos/memory.h>
 #include <uapi/cos/syscall.h>
 
@@ -7,12 +8,10 @@ enum {
     ELF_HEADER_SIZE = 64,
     ELF_PROGRAM_SIZE = 56,
     ELF_EXEC = 2,
-    ELF_RISCV = 243,
     PT_NULL = 0,
     PT_LOAD = 1,
     PT_NOTE = 4,
     PT_PHDR = 6,
-    PT_RISCV_ATTRIBUTES = 0x70000003,
     PT_GNU_STACK = 0x6474e551,
     PF_X = 1,
     PF_W = 2,
@@ -100,8 +99,8 @@ bool elf_read_user(const void *file, size_t size, struct elf_image *image)
     static const uint8_t ident[] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
     if (bytes == NULL || image == NULL || size < ELF_HEADER_SIZE ||
         memcmp(bytes, ident, sizeof(ident)) != 0 || le16(bytes + 16) != ELF_EXEC ||
-        le16(bytes + 18) != ELF_RISCV || le32(bytes + 20) != 1 ||
-        (le32(bytes + 48) & ~UINT32_C(1)) != 0 || le16(bytes + 52) != ELF_HEADER_SIZE ||
+        !arch_elf_supported(le16(bytes + 18), le32(bytes + 48)) || le32(bytes + 20) != 1 ||
+        le16(bytes + 52) != ELF_HEADER_SIZE ||
         le16(bytes + 54) != ELF_PROGRAM_SIZE) {
         return false;
     }
@@ -109,7 +108,7 @@ bool elf_read_user(const void *file, size_t size, struct elf_image *image)
     uint64_t entry = le64(bytes + 24);
     uint64_t phoff = le64(bytes + 32);
     size_t phnum = le16(bytes + 56);
-    if (entry < USER_VA_START || entry >= USER_IMAGE_END || (entry & 1) != 0 ||
+    if (entry < USER_VA_START || entry >= USER_IMAGE_END || !arch_user_pc_aligned(entry) ||
         phoff < ELF_HEADER_SIZE || phnum == 0 || phnum > ELF_MAX_SEGMENTS ||
         !in_file(size, phoff, phnum * ELF_PROGRAM_SIZE)) {
         return false;
@@ -134,7 +133,7 @@ bool elf_read_user(const void *file, size_t size, struct elf_image *image)
                 return false;
             }
             abi_found = true;
-        } else if (type != PT_NULL && type != PT_PHDR && type != PT_RISCV_ATTRIBUTES &&
+        } else if (type != PT_NULL && type != PT_PHDR && !arch_elf_ignored_segment(type) &&
                    !(type == PT_GNU_STACK && (le32(ph + 4) & PF_X) == 0)) {
             return false;
         }

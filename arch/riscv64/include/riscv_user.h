@@ -5,8 +5,8 @@
 #include <trap.h>
 
 bool riscv_user_enter_kernel(void);
-uintptr_t riscv_user_syscall(struct riscv_trap_frame *frame);
-uintptr_t riscv_user_fault(struct riscv_trap_frame *frame);
-uintptr_t riscv_user_interrupt(struct riscv_trap_frame *frame, bool preempt);
+/* With local IRQs masked, resume the interrupted user or unwind to its kernel thread. */
+void riscv_user_resume(void);
+uintptr_t riscv_user_unwind(const struct riscv_trap_frame *frame);
 
 #endif

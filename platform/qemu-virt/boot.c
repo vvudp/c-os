@@ -80,8 +80,8 @@ static const struct process_memory_ops process_memory = {
     .build_space = build_process_space, .map_ram = qemu_virt_map_ram, .timer_hz = VIRT_TIMER_HZ,
 };
 
-static bool install_program(struct vfs *vfs, const char *path, const uint8_t *image,
-                            const uint8_t *end)
+static bool install_file(struct vfs *vfs, const char *path, const uint8_t *image,
+                         const uint8_t *end)
 {
     struct file *file = NULL;
     if (vfs_open(vfs, path, COS_O_CREAT | COS_O_WRONLY, &file) != 0) {
@@ -93,6 +93,41 @@ static bool install_program(struct vfs *vfs, const char *path, const uint8_t *im
     return copied;
 }
 
+static bool install_userspace(struct vfs *vfs)
+{
+    if (vfs_mkdir(vfs, "/bin") != 0) {
+        return false;
+    }
+#ifdef COS_DEVELOPMENT
+    if (vfs_mkdir(vfs, "/lib") != 0 || vfs_mkdir(vfs, "/include") != 0 ||
+        vfs_mkdir(vfs, "/examples") != 0) {
+        return false;
+    }
+#define DEV_FILE(name, path, source) extern const uint8_t name[], name##_end[];
+#include "files.inc"
+#undef DEV_FILE
+#endif
+    static const struct {
+        const char *path;
+        const uint8_t *start;
+        const uint8_t *end;
+    } files[] = {
+        {"/bin/echo", user_echo_elf, user_echo_elf_end},
+        {"/bin/man", user_man_elf, user_man_elf_end},
+#ifdef COS_DEVELOPMENT
+#define DEV_FILE(name, path, source) {path, name, name##_end},
+#include "files.inc"
+#undef DEV_FILE
+#endif
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        if (!install_file(vfs, files[i].path, files[i].start, files[i].end)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool init_filesystems(void)
 {
     struct vfs *vfs = vfs_system();
@@ -102,9 +137,7 @@ static bool init_filesystems(void)
     if (vfs_mkdir(vfs, "/dev") == 0 && vfs_mount(vfs, "/dev", &devfs_ops) == 0) {
         if (vfs_add_device(vfs, "/dev/console", &devfs_ops, &tty_file_ops, &qemu_console_tty) == 0 &&
             vfs_add_device(vfs, "/dev/ttyS0", &devfs_ops, &tty_file_ops, &qemu_console_tty) == 0 &&
-            vfs_mkdir(vfs, "/bin") == 0 &&
-            install_program(vfs, "/bin/echo", user_echo_elf, user_echo_elf_end) &&
-            install_program(vfs, "/bin/man", user_man_elf, user_man_elf_end)) {
+            install_userspace(vfs)) {
             return true;
         }
         vfs_unmount(vfs, "/dev");

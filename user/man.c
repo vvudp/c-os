@@ -7,6 +7,18 @@ struct manual_page {
 };
 
 static const struct manual_page pages[] = {
+#ifdef COS_DEVELOPMENT
+    {"vim", "VIM(1) - edit a text file\n"
+            "SYNOPSIS\n  vim hello.c\n"
+            "DESCRIPTION\n  Press i to insert text and Esc to return to normal mode.\n"
+            "  Type :wq and press Enter to save and quit. Use :q! to discard changes.\n"
+            "  Files live in RAM until the machine stops. See man cc to build a program."},
+    {"cc", "CC(1) - compile and link C programs with TinyCC\n"
+           "SYNOPSIS\n  cc file.c [more.c ...] [-o program]\n"
+           "EXAMPLE\n  cd /tmp\n  cc /examples/hello.c -o hello\n  ./hello\n"
+           "DESCRIPTION\n  Output defaults to a.out. Use ./a.out to run it.\n"
+           "  This RV64 port supports integer C and a small library. See /include."},
+#endif
     {"shell", "SHELL(1) - interactive command interpreter\n"
               "SYNOPSIS\n"
               "  <command> [arguments]\n"

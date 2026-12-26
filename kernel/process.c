@@ -8,7 +8,6 @@
 #include <uapi/cos/process.h>
 #include <uapi/cos/syscall.h>
 
-#define EXEC_FILE_MAX (64U * 1024U)
 #define PROCESS_CHILD_MAX 32U
 
 struct child_record {
@@ -20,6 +19,8 @@ struct child_record {
 };
 
 static _Atomic uint32_t next_id = 1;
+
+static bool run_user(struct user_thread *thread);
 
 static uint32_t allocate_id(void)
 {
@@ -119,7 +120,7 @@ static void finish_group(struct user_process *process)
 
 static bool run_group(struct user_process *process)
 {
-    bool ran = arch_user_run(&process->leader);
+    bool ran = run_user(&process->leader);
     stop_group(process, ran ? 0 : 1, 0, false, 0);
     finish_group(process);
     return ran;
@@ -218,7 +219,7 @@ static int64_t fork_process(struct user_thread *thread)
     fd_clone(&child->files, &parent->files);
     memcpy(child->signals, parent->signals, sizeof(child->signals));
     child->leader.context = thread->context;
-    child->leader.context.x[10] = 0;
+    arch_user_set_result(&child->leader.context, 0);
     child->leader.in_signal = thread->in_signal;
     child->leader.signal_context = thread->signal_context;
     uint32_t pid = child->result.pid;
@@ -294,7 +295,7 @@ static int64_t copy_vector(struct user_process *process, uint64_t vector, struct
         return 0;
     }
     for (size_t i = 0; i <= PROCESS_ARG_MAX; ++i) {
-        uint64_t address;
+        user_word_t address;
         if (vector > UINT64_MAX - i * sizeof(address) ||
             !process_buffer(process, vector + i * sizeof(address), &address, sizeof(address),
                             COPY_IN)) {
@@ -316,6 +317,25 @@ static int64_t copy_vector(struct user_process *process, uint64_t vector, struct
         args->used += size;
     }
     return -COS_E2BIG;
+}
+
+/* The caller owns the returned buffer. Retry a full small read from offset
+ * zero so a concurrent writer cannot splice two versions into one ELF. */
+static int64_t read_executable(struct file *file, void **bytes)
+{
+    size_t capacity = 64U * 1024U;
+    for (;;) {
+        *bytes = kmalloc(capacity);
+        if (*bytes == NULL) {
+            return -COS_ENOMEM;
+        }
+        int64_t size = vfs_pread(file, *bytes, capacity, 0);
+        if (size != (int64_t)capacity || capacity >= VFS_FILE_MAX) {
+            return size;
+        }
+        kfree(*bytes);
+        capacity = VFS_FILE_MAX;
+    }
 }
 
 static int64_t exec_process(struct user_thread *thread, const uint64_t operands[6])
@@ -352,9 +372,9 @@ static int64_t exec_process(struct user_thread *thread, const uint64_t operands[
         }
     }
 
-    void *bytes = error == 0 ? kmalloc(EXEC_FILE_MAX) : NULL;
+    void *bytes = NULL;
     if (error == 0) {
-        error = bytes != NULL ? vfs_read(executable, bytes, EXEC_FILE_MAX) : -COS_ENOMEM;
+        error = read_executable(executable, &bytes);
     }
     vfs_file_put(executable);
     struct user_context initial;
@@ -443,7 +463,7 @@ bool process_interrupted(struct user_thread *thread)
     return interrupted;
 }
 
-bool process_prepare_user(struct user_thread *thread)
+static bool prepare_user(struct user_thread *thread)
 {
     struct user_process *process = thread->process;
     if (cpu_index() != process->home) {
@@ -467,9 +487,7 @@ bool process_prepare_user(struct user_thread *thread)
     if (action.handler != COS_SIG_IGN) {
         thread->signal_context = thread->context;
         thread->in_signal = true;
-        thread->context.pc = action.handler;
-        thread->context.x[1] = action.restorer;
-        thread->context.x[10] = signal;
+        arch_user_signal(&thread->context, action.handler, action.restorer, signal);
     }
     return true;
 }
@@ -478,7 +496,7 @@ static void run_user_thread(void *context)
 {
     struct user_thread *thread = context;
     struct user_process *process = thread->process;
-    if (!arch_user_run(thread)) {
+    if (!run_user(thread)) {
         thread->status = 1;
     }
     irq_local_save();
@@ -490,9 +508,11 @@ static void run_user_thread(void *context)
 static int64_t create_user_thread(struct user_process *process, const uint64_t args[6])
 {
     uint64_t stack = args[2];
-    if ((stack & 15) != 0 || stack < 16 || !process_executable(process, args[0]) ||
-        !process_executable(process, args[3]) ||
-        !process_buffer(process, stack - 16, NULL, 16, VALIDATE_OUTPUT)) {
+    uint64_t tls = args[4];
+    if (stack % ARCH_USER_STACK_ALIGN != 0 || stack < ARCH_USER_STACK_ALIGN ||
+        !process_executable(process, args[0]) || !process_executable(process, args[3]) ||
+        !process_buffer(process, stack - ARCH_USER_STACK_ALIGN, NULL, ARCH_USER_STACK_ALIGN,
+                        VALIDATE_OUTPUT)) {
         return -COS_EINVAL;
     }
     struct user_thread *thread = kmalloc(sizeof(*thread));
@@ -504,23 +524,20 @@ static int64_t create_user_thread(struct user_process *process, const uint64_t a
         kfree(thread);
         return -COS_EAGAIN;
     }
-    if (args[4] != 0 && ((args[4] % _Alignof(int)) != 0 ||
-                         !process_buffer(process, args[4], NULL, sizeof(int), VALIDATE_OUTPUT))) {
+    if (tls != 0 && (tls % _Alignof(int32_t) != 0 ||
+                     !process_buffer(process, tls, NULL, sizeof(int32_t), VALIDATE_OUTPUT))) {
         kfree(thread);
         return -COS_EFAULT;
     }
-    *thread = (struct user_thread){.process = process, .tid = tid, .context.pc = args[0]};
-    thread->context.x[1] = args[3];
-    thread->context.x[2] = stack;
-    thread->context.x[10] = args[1];
-    thread->context.x[4] = args[4];
+    *thread = (struct user_thread){.process = process, .tid = tid};
+    arch_user_start_thread(&thread->context, args[0], args[1], stack, args[3], tls);
 
     bool enabled = irq_local_save();
     bool started = !process->exiting && process->thread_objects < PROCESS_THREAD_MAX &&
                    thread_create_on(process->home, run_user_thread, thread);
     if (started) {
-        int zero = 0;
-        if (args[4] != 0 && !process_buffer(process, args[4], &zero, sizeof(zero), COPY_OUT)) {
+        int32_t zero = 0;
+        if (tls != 0 && !process_buffer(process, tls, &zero, sizeof(zero), COPY_OUT)) {
             __builtin_trap();
         }
         thread->next = process->threads;
@@ -571,16 +588,6 @@ static int64_t join_thread(struct user_thread *caller, uint64_t tid, uint64_t ou
         }
         reschedule();
     }
-}
-
-struct user_context *process_context(struct user_thread *thread)
-{
-    return &thread->context;
-}
-
-struct address_space *process_space(struct user_thread *thread)
-{
-    return &thread->process->image->space;
 }
 
 static enum syscall_action exit_user(struct user_thread *thread, uint64_t status, bool group)
@@ -662,7 +669,7 @@ static enum syscall_action sys_thread_join(struct user_thread *thread, const uin
 static enum syscall_action sys_yield(struct user_thread *thread, const uint64_t args[6])
 {
     (void)args;
-    thread->context.x[10] = 0;
+    arch_user_set_result(&thread->context, 0);
     return SYSCALL_YIELD;
 }
 
@@ -713,23 +720,59 @@ static const syscall_handler syscall_table[] = {
     [COS_SYS_GETTID] = sys_gettid,
 };
 
-enum syscall_action process_syscall(struct user_thread *thread)
+static enum syscall_action dispatch_syscall(struct user_thread *thread)
 {
     const struct user_context *context = &thread->context;
-    uint64_t number = context->x[17];
+    uint64_t number = arch_user_syscall_number(context);
     if (number >= sizeof(syscall_table) / sizeof(syscall_table[0]) ||
         syscall_table[number] == NULL) {
         return syscall_reply(thread, -COS_ENOSYS);
     }
-    return syscall_table[number](thread, &context->x[10]);
+    return syscall_table[number](thread, arch_user_syscall_args(context));
 }
 
-bool process_fault(struct user_thread *thread, uint64_t cause, uint64_t address, bool store)
+static bool run_user(struct user_thread *thread)
 {
-    struct user_process *process = thread->process;
-    if (store && process_cow(process, address)) {
-        return true;
+    const struct thread *current = thread_current();
+    const struct address_space *kernel = address_space_current();
+    if (current == NULL || kernel == NULL || current->task->address_space != kernel) {
+        return false;
     }
-    stop_group(process, 0, cause == 2 ? COS_SIGILL : COS_SIGSEGV, true, cause);
-    return false;
+
+    struct user_process *process = thread->process;
+    bool enabled = irq_local_save();
+    while (prepare_user(thread)) {
+        /* execve can replace the image. Borrow this root for one entry only. */
+        enum user_event event = arch_user_enter(&thread->context, &process->image->space, kernel);
+        if (event == USER_ENTRY_FAILED) {
+            irq_local_restore(enabled);
+            return false;
+        }
+        if (event == USER_SYSCALL) {
+            irq_local_restore(true);
+            enum syscall_action action = dispatch_syscall(thread);
+            irq_local_save();
+            if (action == SYSCALL_RETURN) {
+                continue;
+            }
+            if (action == SYSCALL_EXIT) {
+                break;
+            }
+        } else if (event != USER_PREEMPTED) {
+            if (event == USER_STORE_PAGE_FAULT &&
+                process_cow(process, arch_user_fault_address(&thread->context))) {
+                continue;
+            }
+            uint8_t signal = event == USER_ILLEGAL_INSTRUCTION ? COS_SIGILL : COS_SIGSEGV;
+            stop_group(process, 0, signal, true, arch_user_fault_cause(&thread->context));
+            break;
+        }
+
+        /* Preemption and an explicit yield both resume at the saved PC. */
+        irq_local_restore(enabled);
+        thread_yield();
+        irq_local_save();
+    }
+    irq_local_restore(enabled);
+    return true;
 }

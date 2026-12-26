@@ -5,8 +5,13 @@
 #include <cos/page.h>
 
 #define ELF_MAX_SEGMENTS 16U
+#ifdef COS_DEVELOPMENT
+#define USER_IMAGE_PAGES 2048U
+#define USER_STACK_PAGES 64U
+#else
 #define USER_IMAGE_PAGES 256U
 #define USER_STACK_PAGES 4U
+#endif
 #define USER_VA_START ((virt_addr_t)0x10000)
 #define USER_STACK_TOP ((virt_addr_t)0x10000000)
 #define USER_STACK_BASE (USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE)

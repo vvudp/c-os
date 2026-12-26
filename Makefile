@@ -33,6 +33,15 @@ USER_ECHO := $(BUILD)/user/echo-blob.o
 USER_MAN := $(BUILD)/user/man-blob.o
 USER_FIXTURE := $(BUILD)/user/fixture-blob.o
 
+ifeq ($(BUILD),build/dev)
+KERNEL_CFLAGS += -DCOS_DEVELOPMENT
+USER_CFLAGS += -DCOS_DEVELOPMENT
+$(BUILD)/platform/qemu-virt/boot.o: INCLUDES += -Iports
+DEV_FILES := $(BUILD)/ports/files.o
+$(DEV_FILES): ports/files.inc ports/hello.c build/ports/vim.elf build/ports/cc.elf \
+              build/ports/crt.o $(wildcard ports/include/*.h)
+endif
+
 SOURCES_C := arch/riscv64/context.c arch/riscv64/cpu.c arch/riscv64/mmio.c arch/riscv64/sbi.c arch/riscv64/sv39.c arch/riscv64/sv39_hw.c \
              arch/riscv64/timer.c arch/riscv64/trap.c arch/riscv64/user.c \
              drivers/core.c drivers/resource.c drivers/tty.c drivers/uart16550.c \
@@ -101,8 +110,8 @@ $(BUILD)/user/%-blob.o: user/rv64/embed.S $(BUILD)/user/%.elf Makefile
 	$(CLANG) $(TARGET_FLAGS) -DUSER_IMAGE=user_$*_elf -DUSER_IMAGE_END=user_$*_elf_end \
 	    -DUSER_ELF='"$(BUILD)/user/$*.elf"' -c "$<" -o "$@"
 
-$(KERNEL): $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(USER_MAN) $(LINKER_SCRIPT) Makefile
-	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(USER_MAN)
+$(KERNEL): $(OBJECTS) $(USER_INIT) $(USER_SHELL) $(USER_ECHO) $(USER_MAN) $(DEV_FILES) $(LINKER_SCRIPT) Makefile
+	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" $(filter %.o,$^)
 
 $(TEST_KERNEL): $(TEST_OBJECTS) $(USER_INIT) $(USER_FIXTURE) $(USER_ECHO) $(USER_MAN) $(LINKER_SCRIPT) Makefile
 	$(LLD) -m elf64lriscv --no-relax --no-undefined -T "$(LINKER_SCRIPT)" -o "$@" \
@@ -113,6 +122,19 @@ compile_commands.json: $(COMPILE_FRAGMENTS) tools/compile_commands.py
 
 run: all
 	$(QEMU) $(QEMU_FLAGS) -kernel "$(KERNEL)"
+
+.PHONY: dev run-dev test-dev
+dev:
+	$(PYTHON) ports/prepare.py
+	$(MAKE) -f ports/Makefile programs
+	$(MAKE) BUILD=build/dev build/dev/kernel.elf
+
+run-dev: dev
+	$(QEMU) $(QEMU_FLAGS) -kernel build/dev/kernel.elf
+
+test-dev: dev
+	$(PYTHON) tests/shell.py --development --timeout "$(BOOT_TIMEOUT)" --log build/dev/shell.log \
+	    -- $(QEMU) $(QEMU_FLAGS) -kernel build/dev/kernel.elf
 
 debug: all
 	$(QEMU) $(QEMU_FLAGS) -kernel "$(KERNEL)" -S -gdb "$(GDB_ENDPOINT)"

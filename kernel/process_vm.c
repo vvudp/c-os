@@ -9,6 +9,14 @@
 #define MMAP_START ((virt_addr_t)0x02000000)
 #define MMAP_END ((virt_addr_t)0x08000000)
 
+/* argc, both terminated pointer vectors, then AT_NULL and its value. */
+#define STACK_WORDS (2 * PROCESS_ARG_MAX + 5)
+
+_Static_assert((user_word_t)USER_STACK_TOP == USER_STACK_TOP, "stack must fit a user pointer");
+_Static_assert(PAGE_SIZE % ARCH_USER_STACK_ALIGN == 0, "stack page alignment");
+_Static_assert(STACK_WORDS * sizeof(user_word_t) + PROCESS_ARG_BYTES <= PAGE_SIZE,
+               "initial stack must fit the last page");
+
 struct user_frame {
     size_t refs;
     phys_addr_t physical;
@@ -129,7 +137,7 @@ static bool load_segments(struct user_process *process, struct process_image *im
 }
 
 static bool build_stack(struct user_process *process, struct process_image *image,
-                        const struct process_args *args, uint64_t *sp)
+                        const struct process_args *args, virt_addr_t *sp)
 {
     uint8_t *last = NULL;
     for (virt_addr_t va = USER_STACK_BASE; va < USER_STACK_TOP; va += PAGE_SIZE) {
@@ -138,7 +146,7 @@ static bool build_stack(struct user_process *process, struct process_image *imag
             return false;
         }
     }
-    uint64_t words[2 * PROCESS_ARG_MAX + 5];
+    user_word_t words[STACK_WORDS];
     size_t used = 0;
     size_t text = PAGE_SIZE - args->used;
     words[used++] = args->argc;
@@ -152,7 +160,8 @@ static bool build_stack(struct user_process *process, struct process_image *imag
     words[used++] = 0;
     words[used++] = 0; /* AT_NULL */
     words[used++] = 0;
-    size_t offset = (text - used * sizeof(words[0])) & ~(size_t)15;
+    size_t offset = text - used * sizeof(words[0]);
+    offset -= offset % ARCH_USER_STACK_ALIGN;
     memcpy(last + text, args->bytes, args->used);
     memcpy(last + offset, words, used * sizeof(words[0]));
     *sp = USER_STACK_TOP - PAGE_SIZE + offset;
@@ -169,15 +178,16 @@ struct process_image *process_load_image(struct user_process *process, const voi
         return NULL;
     }
     struct process_image *image = new_image(process);
-    uint64_t sp;
+    virt_addr_t sp;
     if (image == NULL || !load_segments(process, image, &parsed, elf) ||
         !build_stack(process, image, args, &sp)) {
         process_destroy_image(image);
         *error = -COS_ENOMEM;
         return NULL;
     }
-    *context = (struct user_context){.pc = parsed.entry};
-    context->x[2] = sp;
+    /* execve must not inherit registers from the previous image. */
+    *context = (struct user_context){0};
+    arch_user_start(context, parsed.entry, sp);
     *error = 0;
     return image;
 }
@@ -255,6 +265,9 @@ static bool make_writable(struct user_process *process, struct user_mapping *pag
 
 bool process_cow(struct user_process *process, uint64_t address)
 {
+    if (address >= USER_STACK_TOP) {
+        return false;
+    }
     bool enabled = irq_local_save();
     struct user_mapping *page = find_page(process->image, (virt_addr_t)address);
     bool fixed = page != NULL && page->cow && make_writable(process, page);
@@ -335,9 +348,12 @@ int64_t process_string(struct user_process *process, uint64_t address, char *buf
 
 bool process_executable(struct user_process *process, uint64_t address)
 {
+    if (address >= USER_IMAGE_END || !arch_user_pc_aligned(address)) {
+        return false;
+    }
     bool enabled = irq_local_save();
     struct user_mapping *page = find_page(process->image, (virt_addr_t)address);
-    bool executable = (address & 1) == 0 && page != NULL && (page->permissions & VM_EXEC) != 0;
+    bool executable = page != NULL && (page->permissions & VM_EXEC) != 0;
     irq_local_restore(enabled);
     return executable;
 }

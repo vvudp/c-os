@@ -1,8 +1,10 @@
 #ifndef COS_PROCESS_INTERNAL_H
 #define COS_PROCESS_INTERNAL_H
 
+#include <arch/user_abi.h>
 #include <cos/arch_user.h>
 #include <cos/elf.h>
+#include <cos/process.h>
 #include <cos/vfs.h>
 
 #define PROCESS_ARG_MAX 16U
@@ -47,6 +49,9 @@ struct user_thread {
     bool done;
     bool in_signal;
 };
+
+_Static_assert(_Alignof(struct user_thread) <= _Alignof(max_align_t),
+               "kmalloc must satisfy user context alignment");
 
 struct signal_slot {
     uint64_t handler;
@@ -104,7 +109,7 @@ typedef enum syscall_action (*syscall_handler)(struct user_thread *thread,
 
 static inline enum syscall_action syscall_reply(struct user_thread *thread, int64_t value)
 {
-    thread->context.x[10] = (uint64_t)value;
+    arch_user_set_result(&thread->context, value);
     return SYSCALL_RETURN;
 }
 
